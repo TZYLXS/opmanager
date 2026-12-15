@@ -181,6 +181,35 @@ def update_device_record(device_id: str, updates: dict[str, Any]) -> None:
     os.replace(tmp, CONFIG_PATH)
 
 
+def upsert_device_records(records: list[dict[str, Any]]) -> None:
+    """批量写入/更新 config.json 中的设备记录（不包含密码与令牌）。"""
+    if not records:
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {}
+    devices = raw.setdefault("devices", [])
+    if not isinstance(devices, list):
+        devices = []
+        raw["devices"] = devices
+    for record in records:
+        record_id = str(record.get("id", ""))
+        if not record_id:
+            continue
+        clean = {k: v for k, v in record.items() if k not in {"password", "token"}}
+        existing = next((d for d in devices if str(d.get("id", "")) == record_id), None)
+        if existing is None:
+            devices.append(clean)
+        else:
+            existing.update(clean)
+    payload = json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
+    tmp = CONFIG_PATH.with_suffix(".json.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, CONFIG_PATH)
+
+
 def update_device_env(updates: dict[str, str]) -> None:
     """原子更新 device.env 中指定变量，保留其它行与注释，并保持 600 权限。"""
     if not updates:

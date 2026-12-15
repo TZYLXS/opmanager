@@ -1,5 +1,5 @@
 appname=opmanager
-version=1.0.0
+version=1.1.0
 display_name=QWRT管理器
 desc=飞牛 NAS 端 OpenWRT / QWRT 路由器管理器：通过路由器插件实时展示路由器型号、处理器型号、系统版本、CPU 使用率、PPE0/PPE1 使用率、可用/已用内存、连接数、每个网口速率与流量统计、终端累计流量，并支持重启、改 Wi-Fi、Wi-Fi 重载、WoL 唤醒、配置备份以及一键 SSH 给 QWRT/OpenWRT 安装/更新路由器插件。
 source=thirdparty
@@ -13,4 +13,4 @@ desktop_applaunchname=opmanager.main
 service_port=8891
 checkport=false
 ctl_stop=true
-changelog=1.0：正式版；包名改为 opmanager；审计/备份/接入拆分为独立菜单；接入菜单可填写用户名、密码、路由器网关 IP 与 API Token 并立即生效；新增一键为 QWRT/OpenWRT 安装/更新路由器插件（内置 arm64/armv7 ipk/apk，自动配置 Token 并验证）；终端新增累计上下行流量；修复 QWRT WAN 网关解析导致的互联网误报；完成代码脱敏清理。
+changelog=1.1：支持同时管理 N 台路由器；接入菜单支持批量添加/更新路由器，支持勾选批量安装/更新路由器插件；顶部下拉菜单切换全部设备或单台设备，多设备默认展示总览聚合统计与每台路由器状态表，选择设备后展示详细数据；全部巡检并行执行。1.0：正式版；包名改为 opmanager；审计/备份/接入拆分为独立菜单；接入菜单可填写用户名、密码、路由器网关 IP 与 API Token 并立即生效；新增一键为 QWRT/OpenWRT 安装/更新路由器插件（内置 arm64/armv7 ipk/apk，自动配置 Token 并验证）；终端新增累计上下行流量；修复 QWRT WAN 网关解析导致的互联网误报；完成代码脱敏清理。

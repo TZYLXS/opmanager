@@ -102,10 +102,38 @@ class MockTPAdapter(RouterAdapter):
         return int(time.time() - self._boot_time)
 
     def collect(self) -> dict[str, Any]:
+        bias = sum(ord(ch) for ch in self.device_id) % 17
+        mem_total = 268435456
+        mem_used = 96 * 1024 * 1024 + bias * 1024 * 1024
+        mem_available = mem_total - mem_used
+        conn_count = 120 + bias * 7
         return {
             "online": True,
             "simulated": True,
             "collected_at": now_iso(),
+            "system": {
+                "cpu_usage_pct": round(8.0 + bias * 1.7, 1),
+                "cpu_per_core_pct": [round(6.0 + bias * 1.5, 1), round(10.0 + bias * 1.9, 1)],
+                "load": [0.12, 0.18, 0.15],
+                "memory": {
+                    "total": mem_total,
+                    "used": mem_used,
+                    "available": mem_available,
+                    "usage_pct": round(mem_used / mem_total * 100, 1),
+                    "swap_total": 0,
+                    "swap_free": 0,
+                },
+                "conntrack": {"count": conn_count, "max": 32768, "usage_pct": round(conn_count / 32768 * 100, 1)},
+            },
+            "hnat": {
+                "supported": True,
+                "enabled": True,
+                "ppe_count": 2,
+                "ppe": [
+                    {"id": 0, "usage_pct": round(12.0 + bias * 1.4, 1), "bound": 24 + bias, "total": 2048},
+                    {"id": 1, "usage_pct": round(6.0 + bias * 0.9, 1), "bound": 12 + bias, "total": 2048},
+                ],
+            },
             "device": {
                 "id": self.device_id,
                 "name": self.name,

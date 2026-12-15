@@ -4,6 +4,7 @@ const state = {
   devices: [],
   deviceId: null,
   snapshot: null,
+  overview: null,
   timer: null,
   accessDirty: false,
 };
@@ -106,33 +107,83 @@ function kv(obj, mapping) {
   }).join("");
 }
 
+function isAllMode() {
+  return state.deviceId === "__all__" && state.devices.length > 1;
+}
+
 async function loadDevices() {
   const data = await api("/api/devices");
   state.devices = data.devices || [];
   const select = $("deviceSelect");
-  select.innerHTML = state.devices.map((d) =>
+  const multi = state.devices.length > 1;
+  const ids = new Set(state.devices.map((d) => d.id));
+  if (state.deviceId === "__all__" && !multi) state.deviceId = null;
+  if (state.deviceId && state.deviceId !== "__all__" && !ids.has(state.deviceId)) state.deviceId = null;
+  if (!state.deviceId) {
+    state.deviceId = multi ? "__all__" : (state.devices[0] ? state.devices[0].id : null);
+  }
+  const options = [];
+  if (multi) options.push(`<option value="__all__">全部设备（总览）</option>`);
+  options.push(...state.devices.map((d) =>
     `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</option>`
-  ).join("");
-  if (!state.deviceId && state.devices[0]) state.deviceId = state.devices[0].id;
-  select.value = state.deviceId;
+  ));
+  select.innerHTML = options.join("");
+  if (state.deviceId) select.value = state.deviceId;
   renderDeviceBadge();
   renderAccessInfo();
   populateAccessForm(false);
+  renderBatchInstallDevices();
 }
 
 function currentDevice() {
+  if (isAllMode()) return {};
   return state.devices.find((d) => d.id === state.deviceId) || {};
 }
 
+function renderBatchInstallDevices() {
+  const box = $("batchInstallDevices");
+  if (!box) return;
+  const firstRender = box.dataset.rendered !== "1";
+  const checked = new Set(
+    Array.from(box.querySelectorAll("input[type=checkbox]:checked")).map((el) => el.value)
+  );
+  if (!state.devices.length) {
+    box.innerHTML = `<div class="empty">暂无路由器，请先在上方批量添加或配置接入</div>`;
+    box.dataset.rendered = "1";
+    return;
+  }
+  box.innerHTML = state.devices.map((d) => {
+    const isChecked = firstRender || checked.has(d.id);
+    return `<label class="check-item">
+      <input type="checkbox" value="${escapeHtml(d.id)}" ${isChecked ? "checked" : ""}>
+      <span><strong>${escapeHtml(d.name || d.id)}</strong>
+      <span class="muted"> · ${escapeHtml(d.gateway_ip || d.base_url || "-")} · ${d.has_password ? "密码已配置" : "未配置密码"}</span></span>
+    </label>`;
+  }).join("");
+  box.dataset.rendered = "1";
+}
+
 function renderAccessInfo() {
+  const allMode = isAllMode();
   const d = currentDevice();
   const status = $("accessStatus");
   const form = $("accessForm");
   if (form) {
-    form.elements.password.placeholder = d.has_password ? "已配置，留空保持不变" : "请输入密码";
-    form.elements.api_token.placeholder = d.has_token ? "已配置，留空保持不变" : "请输入 API Token";
+    form.querySelectorAll("input, button").forEach((el) => { el.disabled = allMode; });
+    if (!allMode) {
+      form.elements.password.placeholder = d.has_password ? "已配置，留空保持不变" : "请输入密码";
+      form.elements.api_token.placeholder = d.has_token ? "已配置，留空保持不变" : "请输入 API Token";
+    }
   }
+  ["probeBtn", "connectBtn", "installPluginBtn"].forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = allMode;
+  });
   if (!status) return;
+  if (allMode) {
+    status.textContent = "当前为全部设备总览，请在顶部下拉菜单选择一台路由器后编辑单台接入配置";
+    return;
+  }
   if (!d.id) {
     status.textContent = "";
     return;
@@ -144,7 +195,12 @@ function renderAccessInfo() {
 function populateAccessForm(force = false) {
   const d = currentDevice();
   const form = $("accessForm");
-  if (!form || !d.id) return;
+  if (!form) return;
+  if (isAllMode()) {
+    form.dataset.deviceId = "";
+    return;
+  }
+  if (!d.id) return;
   const sameDevice = form.dataset.deviceId === d.id;
   if (!force && state.accessDirty && sameDevice) return;
   form.elements.username.value = d.username || "root";
@@ -156,8 +212,20 @@ function populateAccessForm(force = false) {
 }
 
 function renderDeviceBadge() {
-  const d = currentDevice();
   const badge = $("modeBadge");
+  const pollBtn = $("pollBtn");
+  if (isAllMode()) {
+    const ov = state.overview || {};
+    const online = Number(ov.online_count || 0);
+    const total = Number(ov.devices_total || state.devices.length || 0);
+    badge.textContent = `${online} / ${total} 在线`;
+    badge.className = online === total && total > 0 ? "badge ok" : (online > 0 ? "badge mock" : "badge err");
+    $("lastTs").textContent = ov.ts ? `汇总 ${ov.ts}` : "等待汇总数据";
+    if (pollBtn) pollBtn.textContent = "全部巡检";
+    return;
+  }
+  if (pollBtn) pollBtn.textContent = "立即巡检";
+  const d = currentDevice();
   if (!d.id) {
     badge.textContent = "无设备";
     badge.className = "badge err";
@@ -181,7 +249,19 @@ function renderDeviceBadge() {
 }
 
 async function loadState() {
+  if (isAllMode()) {
+    try {
+      state.overview = await api("/api/overview");
+      state.snapshot = null;
+      renderAll();
+    } catch (err) {
+      state.overview = null;
+      renderEmpty(err.message);
+    }
+    return;
+  }
   if (!state.deviceId) return;
+  state.overview = null;
   try {
     const payload = await api(`/api/state?device_id=${encodeURIComponent(state.deviceId)}`);
     state.snapshot = payload;
@@ -209,6 +289,81 @@ function renderEmpty(message) {
   $("portsCount").textContent = "";
   $("clientsBody").innerHTML = `<tr><td colspan="8" class="empty">${msg}</td></tr>`;
   $("clientsCount").textContent = "";
+  $("wifiView").innerHTML = `<div class="empty">${msg}</div>`;
+  if (isAllMode()) {
+    $("aggregatePanel").classList.add("hidden");
+    $("detailOverview").classList.add("hidden");
+  }
+}
+
+function renderAggregate() {
+  const ov = state.overview || {};
+  $("aggregatePanel").classList.remove("hidden");
+  $("detailOverview").classList.add("hidden");
+  const ppe = Array.isArray(ov.ppe) ? ov.ppe : [];
+  const ppeText = ppe.length ? ppe.map((p) => fmtPct(p.usage_pct)).join(" / ") : "-";
+  const ppeHint = ppe.length
+    ? ppe.map((p) => `${p.id}: ${p.bound ?? "-"}/${p.total ?? "-"}`).join(" · ")
+    : "暂无 PPE 数据";
+  const cards = [
+    ["路由器在线", `${ov.online_count ?? 0} / ${ov.devices_total ?? 0}`, `采集失败 ${ov.error_count ?? 0} · 未采集 ${ov.never_count ?? 0} · 停用 ${ov.disabled_count ?? 0}`],
+    ["平均 CPU 使用率", fmtPct(ov.cpu_usage_pct), "按在线路由器平均值计算"],
+    ["内存总使用", fmtPct(ov.memory_usage_pct), `已用 ${formatBytes(ov.memory_used)} / 共 ${formatBytes(ov.memory_total)} / 可用 ${formatBytes(ov.memory_available)}`],
+    ["连接数合计", ov.conntrack_count ?? "-", `上限合计 ${ov.conntrack_max ?? "-"} · 使用率 ${fmtPct(ov.conntrack_usage_pct)}`],
+    ["在线终端", `${ov.clients_online ?? 0}`, `共 ${ov.clients_total ?? 0} 条记录`],
+    ["WAN 正常", `${ov.wan_ok ?? 0} / ${ov.wan_total ?? 0}`, "在线路由器互联网状态"],
+    ["PPE0 / PPE1 平均", ppeText, ppeHint],
+    ["设备总数", `${ov.devices_total ?? state.devices.length ?? 0}`, `已启用 ${ov.devices_enabled ?? "-"}`],
+  ];
+  $("overviewCards").innerHTML = cards.map(([label, value, hint]) => `
+    <div class="card">
+      <div class="label"><span>${escapeHtml(label)}</span></div>
+      <div class="value">${escapeHtml(value)}</div>
+      <div class="hint"><span>${escapeHtml(hint)}</span></div>
+    </div>`).join("");
+  $("aggregateCount").textContent = `共 ${ov.devices_total ?? state.devices.length} 台路由器`;
+
+  const rows = Array.isArray(ov.devices) ? ov.devices : [];
+  if (!rows.length) {
+    $("aggregateBody").innerHTML = `<tr><td colspan="9" class="empty">暂无路由器，请在“接入”菜单批量添加</td></tr>`;
+    return;
+  }
+  const statusMap = {
+    online: "在线",
+    error: "采集失败",
+    never_polled: "未采集",
+    disabled: "已停用",
+    offline: "离线",
+  };
+  $("aggregateBody").innerHTML = rows.map((d) => {
+    const online = d.last_status === "online";
+    const statusClass = online ? "online" : (d.last_status === "error" || d.last_status === "offline" ? "offline" : "");
+    const wan = d.wan_internet === true
+      ? `<span class="signal-good">正常</span>`
+      : (d.wan_internet === false
+        ? `<span class="signal-bad">异常</span>`
+        : escapeHtml(d.wan_status || "-"));
+    return `<tr>
+      <td><button class="link-btn" data-device-id="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</button>
+        <div class="muted">${escapeHtml(d.gateway_ip || d.base_url || "-")}</div></td>
+      <td><span class="status-dot"><span class="dot ${statusClass}"></span>${escapeHtml(statusMap[d.last_status] || d.last_status || "-")}</span></td>
+      <td>${escapeHtml(d.model || "-")}<div class="muted">${escapeHtml(d.firmware || "-")}</div></td>
+      <td>${fmtPct(d.cpu_usage_pct)}</td>
+      <td>${fmtPct(d.memory_usage_pct)}<div class="muted">${formatBytes(d.memory_used)} / ${formatBytes(d.memory_total)}</div></td>
+      <td>${escapeHtml(d.conntrack_count ?? "-")}<div class="muted">/ ${escapeHtml(d.conntrack_max ?? "-")}</div></td>
+      <td>${escapeHtml(d.clients_online ?? "-")}<div class="muted">共 ${escapeHtml(d.clients_total ?? "-")}</div></td>
+      <td>${wan}</td>
+      <td>${escapeHtml(d.last_ts || "-")}${d.error ? `<div class="muted signal-bad">${escapeHtml(d.error)}</div>` : ""}</td>
+    </tr>`;
+  }).join("");
+}
+
+function renderAllModePlaceholders() {
+  const msg = "总览模式下请先在顶部下拉菜单选择一台路由器";
+  $("portsCount").textContent = "";
+  $("portsBody").innerHTML = `<tr><td colspan="9" class="empty">${msg}</td></tr>`;
+  $("clientsCount").textContent = "";
+  $("clientsBody").innerHTML = `<tr><td colspan="8" class="empty">${msg}</td></tr>`;
   $("wifiView").innerHTML = `<div class="empty">${msg}</div>`;
 }
 
@@ -248,6 +403,7 @@ function renderOverview() {
     </div>`).join("");
 
   $("deviceInfo").innerHTML = kv(dev, [
+    ["路由器名称", "name"],
     ["路由器型号", "model"],
     ["主机名", "hostname"],
     ["处理器型号", "soc", (v, o) => escapeHtml([
@@ -271,21 +427,29 @@ function renderOverview() {
         ? `（每核 ${o.cpu_per_core_pct.map((x) => fmtPct(x)).join(" / ")}）` : ""}`
     )],
     ["系统负载", "load", (v) => escapeHtml(Array.isArray(v) ? v.join(" / ") : "-")],
-    ["内存", "memory", (m) => escapeHtml(
-      `${fmtPct(m.usage_pct)} · 已用 ${formatBytes(m.used)} / 可用 ${formatBytes(m.available)} / 共 ${formatBytes(m.total)}`
-    )],
+    ["内存", "memory", (m) => {
+      m = m || {};
+      return escapeHtml(
+        `${fmtPct(m.usage_pct)} · 已用 ${formatBytes(m.used)} / 可用 ${formatBytes(m.available)} / 共 ${formatBytes(m.total)}`
+      );
+    }],
     ["Swap", "memory", (m) => m && m.swap_total
       ? escapeHtml(`${formatBytes(m.swap_free)} 可用 / ${formatBytes(m.swap_total)}`)
       : "未启用"],
-    ["存储 (overlay)", "storage", (s) => escapeHtml(
-      `${fmtPct(s.usage_pct)} · 已用 ${formatBytes(s.used)} / 可用 ${formatBytes(s.available)} / 共 ${formatBytes(s.total)}（${s.mount || "-"}）`
-    )],
-    ["连接数", "conntrack", (c) => escapeHtml(
-      `${c.count ?? "-"} / ${c.max ?? "-"}（${fmtPct(c.usage_pct)}）`
-    )],
-    ["TCP / UDP", "sockstat", (s) => escapeHtml(
-      `TCP ${s.tcp_inuse ?? "-"}（TIME_WAIT ${s.tcp_tw ?? "-"}）· UDP ${s.udp_inuse ?? "-"}`
-    )],
+    ["存储 (overlay)", "storage", (s) => {
+      s = s || {};
+      return escapeHtml(
+        `${fmtPct(s.usage_pct)} · 已用 ${formatBytes(s.used)} / 可用 ${formatBytes(s.available)} / 共 ${formatBytes(s.total)}（${s.mount || "-"}）`
+      );
+    }],
+    ["连接数", "conntrack", (c) => {
+      c = c || {};
+      return escapeHtml(`${c.count ?? "-"} / ${c.max ?? "-"}（${fmtPct(c.usage_pct)}）`);
+    }],
+    ["TCP / UDP", "sockstat", (s) => {
+      s = s || {};
+      return escapeHtml(`TCP ${s.tcp_inuse ?? "-"}（TIME_WAIT ${s.tcp_tw ?? "-"}）· UDP ${s.udp_inuse ?? "-"}`);
+    }],
     ["HNAT 加速", "hnat_src", () => {
       const h = d.hnat || {};
       if (!h.supported) return "不支持或未检测到";
@@ -339,6 +503,10 @@ function renderOverview() {
 }
 
 function renderPorts() {
+  if (isAllMode()) {
+    renderAllModePlaceholders();
+    return;
+  }
   const d = data();
   const ports = d ? (d.ports || []) : [];
   $("portsCount").textContent = `${ports.length} 个接口`;
@@ -370,6 +538,10 @@ function renderPorts() {
 }
 
 function renderClients() {
+  if (isAllMode()) {
+    renderAllModePlaceholders();
+    return;
+  }
   const d = data();
   const clients = d ? (d.clients || []) : [];
   $("clientsCount").textContent = `${clients.length} 台`;
@@ -402,6 +574,10 @@ function renderClients() {
 }
 
 function renderWifi() {
+  if (isAllMode()) {
+    renderAllModePlaceholders();
+    return;
+  }
   const d = data();
   const radios = d ? (d.wifi || []) : [];
   if (!radios.length) {
@@ -471,6 +647,13 @@ async function loadBackups() {
 
 function renderAll() {
   renderDeviceBadge();
+  if (isAllMode()) {
+    renderAggregate();
+    renderAllModePlaceholders();
+    return;
+  }
+  $("aggregatePanel").classList.add("hidden");
+  $("detailOverview").classList.remove("hidden");
   renderOverview();
   renderPorts();
   renderClients();
@@ -479,23 +662,28 @@ function renderAll() {
 
 async function pollNow(silent = false) {
   const btn = $("pollBtn");
+  const allMode = isAllMode();
   btn.disabled = true;
-  btn.textContent = "巡检中...";
+  btn.textContent = allMode ? "全部巡检中..." : "巡检中...";
   try {
-    await api("/api/poll", {
-      method: "POST",
-      body: JSON.stringify({ device_id: state.deviceId }),
-    });
+    if (allMode) {
+      await api("/api/poll-all", { method: "POST", body: "{}" });
+    } else {
+      await api("/api/poll", {
+        method: "POST",
+        body: JSON.stringify({ device_id: state.deviceId }),
+      });
+    }
     await loadState();
     await loadDevices();
-    if (!silent) showAlert("巡检完成", true);
+    if (!silent) showAlert(allMode ? "全部路由器巡检完成" : "巡检完成", true);
   } catch (err) {
     showAlert(`巡检失败：${err.message}`);
     await loadState();
     await loadDevices();
   } finally {
     btn.disabled = false;
-    btn.textContent = "立即巡检";
+    btn.textContent = isAllMode() ? "全部巡检" : "立即巡检";
   }
 }
 
@@ -516,6 +704,7 @@ async function runAction(action, params = {}, confirmText = "") {
 }
 
 async function probeDevice() {
+  if (isAllMode()) { showAlert("请先在顶部下拉菜单选择具体路由器"); return; }
   $("probeResult").textContent = "探测中...";
   try {
     const payload = await api(`/api/devices/${encodeURIComponent(state.deviceId)}/probe`, { method: "POST" });
@@ -526,6 +715,7 @@ async function probeDevice() {
 }
 
 async function connectDevice() {
+  if (isAllMode()) { showAlert("请先在顶部下拉菜单选择具体路由器"); return; }
   $("probeResult").textContent = "验证访问令牌...";
   try {
     const payload = await api(`/api/devices/${encodeURIComponent(state.deviceId)}/connect`, { method: "POST" });
@@ -548,6 +738,10 @@ function switchTab(tab) {
 }
 
 async function saveAccessForm(showSuccess = true) {
+  if (isAllMode()) {
+    showAlert("请先在顶部下拉菜单选择一台具体路由器，再编辑单台接入配置");
+    return false;
+  }
   const btn = $("saveAccessBtn");
   const form = $("accessForm");
   const raw = Object.fromEntries(new FormData(form).entries());
@@ -599,6 +793,10 @@ async function saveAccessSettings(event) {
 }
 
 async function installPlugin() {
+  if (isAllMode()) {
+    showAlert("请先在顶部下拉菜单选择一台具体路由器，或使用下方“批量安装”");
+    return;
+  }
   if (state.accessDirty) {
     const saved = await saveAccessForm(false);
     if (!saved) return;
@@ -637,6 +835,125 @@ async function installPlugin() {
   }
 }
 
+async function batchAddDevices(event) {
+  event.preventDefault();
+  const btn = $("batchAddBtn");
+  const output = $("batchAddResult");
+  const status = $("batchAddStatus");
+  const text = String($("batchAddText").value || "").trim();
+  if (!text) {
+    showAlert("请填写要批量添加的路由器，每行一台");
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "添加中...";
+  status.textContent = "正在保存路由器配置...";
+  const wasMulti = state.devices.length > 1;
+  try {
+    const payload = await api("/api/devices/batch", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    });
+    const results = payload.results || [];
+    const lines = [
+      `批量添加完成：新增 ${payload.added ?? 0} 台，更新 ${payload.updated ?? 0} 台，失败 ${payload.failed ?? 0} 台`,
+      "",
+    ];
+    for (const r of results) {
+      if (r.ok) {
+        lines.push(`[成功] 第 ${r.line} 行 ${r.action === "added" ? "新增" : "更新"}：${r.name} -> ${r.gateway_ip}（${r.id}）`);
+      } else {
+        lines.push(`[失败] 第 ${r.line} 行 ${r.name || ""} ${r.gateway_ip || ""}：${r.error || "未知错误"}`);
+      }
+    }
+    output.textContent = lines.join("\n");
+    status.textContent = `新增 ${payload.added ?? 0}，更新 ${payload.updated ?? 0}，失败 ${payload.failed ?? 0}`;
+    $("batchAddText").value = "";
+    const nextDevices = payload.devices || [];
+    if (!wasMulti && nextDevices.length > 1) state.deviceId = "__all__";
+    await loadDevices();
+    await loadState();
+    showAlert(`批量添加完成：新增 ${payload.added ?? 0} 台，更新 ${payload.updated ?? 0} 台，失败 ${payload.failed ?? 0} 台`, (payload.failed ?? 0) === 0);
+  } catch (err) {
+    const payload = err.payload || {};
+    const results = payload.results || [];
+    if (results.length) {
+      output.textContent = results.map((r) => r.ok
+        ? `[成功] 第 ${r.line} 行 ${r.action === "added" ? "新增" : "更新"}：${r.name} -> ${r.gateway_ip}（${r.id}）`
+        : `[失败] 第 ${r.line} 行 ${r.name || ""} ${r.gateway_ip || ""}：${r.error || "未知错误"}`
+      ).join("\n");
+    } else {
+      output.textContent = `批量添加失败：${err.message}`;
+    }
+    status.textContent = "批量添加失败";
+    showAlert(`批量添加失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "批量添加";
+  }
+}
+
+async function batchInstallPlugins() {
+  const box = $("batchInstallDevices");
+  const deviceIds = Array.from(box.querySelectorAll("input[type=checkbox]:checked")).map((el) => el.value);
+  if (!deviceIds.length) {
+    showAlert("请至少勾选一台路由器");
+    return;
+  }
+  const btn = $("batchInstallBtn");
+  const output = $("batchInstallResult");
+  const status = $("batchInstallStatus");
+  btn.disabled = true;
+  btn.textContent = "批量安装中...";
+  status.textContent = `共 ${deviceIds.length} 台，正在依次安装...`;
+  output.textContent = `正在通过 SSH 依次安装 ${deviceIds.length} 台路由器的插件，请稍候...`;
+  try {
+    const payload = await api("/api/devices/install-plugin-batch", {
+      method: "POST",
+      body: JSON.stringify({ device_ids: deviceIds }),
+    });
+    const results = payload.results || [];
+    const lines = [
+      `批量安装完成：成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`,
+      "",
+    ];
+    for (const r of results) {
+      if (r.ok) {
+        const res = r.result || {};
+        lines.push(`[成功] ${r.name}（${r.device_id}）：${res.package || "-"} · 版本 ${res.agent_version || res.package_version || "-"} · 验证 ${res.verified ? "通过" : "未验证"}`);
+        if (r.log) lines.push(r.log);
+      } else {
+        lines.push(`[失败] ${r.name}（${r.device_id}）：${r.error || "未知错误"}`);
+        if (r.output) lines.push(r.output);
+      }
+      lines.push("");
+    }
+    output.textContent = lines.join("\n");
+    status.textContent = `成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`;
+    await loadDevices();
+    await loadState();
+    showAlert(`批量安装完成：成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`, (payload.failed ?? 0) === 0);
+  } catch (err) {
+    output.textContent = `批量安装失败：${err.message}`;
+    status.textContent = "批量安装失败";
+    showAlert(`批量安装失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "批量安装选中路由器插件";
+  }
+}
+
+async function switchToDevice(deviceId) {
+  state.deviceId = deviceId;
+  state.accessDirty = false;
+  const select = $("deviceSelect");
+  if (select) select.value = deviceId;
+  await loadState();
+  await loadDevices();
+  populateAccessForm(true);
+  renderAccessInfo();
+}
+
 function startAutoRefresh() {
   clearInterval(state.timer);
   state.timer = setInterval(async () => {
@@ -653,12 +970,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
   $("deviceSelect").addEventListener("change", async (e) => {
-    state.deviceId = e.target.value;
-    state.accessDirty = false;
-    await loadState();
-    await loadDevices();
-    populateAccessForm(true);
+    await switchToDevice(e.target.value);
   });
+  $("aggregateBody").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-device-id]");
+    if (!btn) return;
+    await switchToDevice(btn.dataset.deviceId);
+  });
+  $("batchAddForm").addEventListener("submit", batchAddDevices);
+  $("batchInstallBtn").addEventListener("click", batchInstallPlugins);
   $("pollBtn").addEventListener("click", () => pollNow(false));
   $("refreshEvents").addEventListener("click", () => loadEvents().catch((e) => showAlert(e.message)));
   $("refreshAudit").addEventListener("click", () => loadAudit().catch((e) => showAlert(e.message)));

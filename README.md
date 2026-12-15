@@ -5,7 +5,7 @@
 已在以下环境实测通过：
 
 - 路由器：360T7（Qihoo 360T7 / MediaTek MT7981 / 2 核 Cortex-A53），QWRT R25.9.18（OpenWrt 24.10.2，kernel 6.6.106，aarch64）
-- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.0，端口 8891
+- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.1，端口 8891
 
 ## 组成
 
@@ -15,7 +15,7 @@
 | 路由器 LuCI 页面 | `router-plugin/openwrt` | 旧版 Lua LuCI 控制器/CBI/视图，菜单「服务 -> QWRT管理器」 |
 | 路由器安装包 | `dist/openwrt-manager-agent_1.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
 | NAS 应用源码 | `nas-app/` | Python 标准库后端 + 原生前端，无第三方依赖（一键安装使用 NAS 自带的 sshpass + ssh） |
-| NAS 安装包 | `dist/opmanager_1.0.0_x86_64.fpk` | 已签名 fnOS FPK，约 11.6 MB（内含 arm64/armv7 插件包；清单版本 1.0.0 为 fnpack x.y.z 格式要求，应用内显示 1.0） |
+| NAS 安装包 | `dist/opmanager_1.1.0_x86_64.fpk` | 已签名 fnOS FPK（内含 arm64/armv7 插件包；清单版本 1.1.0 为 fnpack x.y.z 格式要求，应用内显示 1.1） |
 | 跨网段中继 | `scripts/tcp_relay.py` | 仅在 NAS 无法直达路由器 LAN 时临时使用 |
 
 ## 已展示指标
@@ -62,7 +62,7 @@ LuCI 页面可查看运行状态、监听地址、令牌、最近操作与日志
 
 ## NAS 端安装与配置
 
-1. 在 fnOS 应用中心安装 `opmanager_1.0.0_x86_64.fpk`。
+1. 在 fnOS 应用中心安装 `opmanager_1.1.0_x86_64.fpk`。
 2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写并保存用户名、密码、路由器网关 IP 与 API Token；密码与 API Token 留空表示保持原值，保存后立即生效并巡检一次。
 3. 直接在「接入」菜单点击「一键安装 / 更新路由器插件」即可通过 SSH 安装或更新路由器插件（需路由器开启 SSH，NAS 可访问 22 端口）。插件包已内置在 NAS 应用中，无需手动上传。
 4. 也可手工编辑数据目录 `/vol2/@appdata/opmanager/config.json`，设备项示例：

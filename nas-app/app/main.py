@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +33,7 @@ from .config import (
     token_env_name,
     update_device_env,
     update_device_record,
+    upsert_device_records,
 )
 from .installer import InstallError, install_router_plugin
 from .monitor import Monitor
@@ -150,6 +153,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"devices": self._device_summaries()})
             return
 
+        if path == "/api/overview":
+            self._json(200, self._aggregate_overview())
+            return
+
         if path == "/api/state":
             device_id = self._device_id(query)
             if not device_id:
@@ -195,6 +202,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         parts = [p for p in path.split("/") if p]
+        if path == "/api/devices/batch":
+            self._handle_batch_add(body)
+            return
+        if path == "/api/devices/install-plugin-batch":
+            self._handle_batch_install(body)
+            return
+        if path == "/api/poll-all":
+            self._handle_poll_all()
+            return
         # /api/devices/<id>/probe | connect
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "devices":
             device_id = parts[2]
@@ -245,28 +261,25 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json(404, {"ok": False, "error": f"未知路径: {path}"})
 
-    def _handle_install_plugin(self, device_id: str) -> None:
+    def _install_plugin_result(self, device_id: str) -> tuple[int, dict]:
         started = datetime.now()
         device = next(
             (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
             None,
         )
         if device is None:
-            self._json(404, {"ok": False, "error": "设备不存在"})
-            return
+            return 404, {"ok": False, "error": "设备不存在"}
 
         username = str(device.get("username") or "root").strip() or "root"
         password = str(device.get("password") or "")
         if not password.strip():
-            self._json(400, {
+            return 400, {
                 "ok": False,
                 "error": "请先在接入配置中填写并保存路由器密码（SSH 登录密码），再一键安装插件",
-            })
-            return
+            }
         host = gateway_host_from_base_url(str(device.get("base_url") or ""))
         if not host:
-            self._json(400, {"ok": False, "error": "请先在接入配置中填写并保存路由器网关 IP"})
-            return
+            return 400, {"ok": False, "error": "请先在接入配置中填写并保存路由器网关 IP"}
 
         token = str(device.get("token") or "").strip()
         token_generated = False
@@ -275,8 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 update_device_env({token_env_name(device_id): token})
             except Exception as exc:  # noqa: BLE001
-                self._json(500, {"ok": False, "error": f"生成并保存 API Token 失败：{exc}"})
-                return
+                return 500, {"ok": False, "error": f"生成并保存 API Token 失败：{exc}"}
             device["token"] = token
             os.environ[token_env_name(device_id)] = token
             token_generated = True
@@ -327,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
                 "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
             })
             STORE.append("audit", audit_record)
-            self._json(200, {"ok": True, "result": result})
+            return 200, {"ok": True, "result": result}
         except InstallError as exc:
             audit_record.update({
                 "status": "failed",
@@ -336,12 +348,12 @@ class Handler(BaseHTTPRequestHandler):
                 "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
             })
             STORE.append("audit", audit_record)
-            self._json(502, {
+            return 502, {
                 "ok": False,
                 "code": exc.code,
                 "error": str(exc),
                 "output": (exc.output or "")[-6000:],
-            })
+            }
         except Exception as exc:  # noqa: BLE001
             audit_record.update({
                 "status": "failed",
@@ -350,7 +362,470 @@ class Handler(BaseHTTPRequestHandler):
                 "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
             })
             STORE.append("audit", audit_record)
-            self._json(500, {"ok": False, "code": "error", "error": str(exc)})
+            return 500, {"ok": False, "code": "error", "error": str(exc)}
+
+    def _handle_install_plugin(self, device_id: str) -> None:
+        status, payload = self._install_plugin_result(device_id)
+        self._json(status, payload)
+
+    def _handle_batch_install(self, body: dict) -> None:
+        wanted = body.get("device_ids")
+        ids = [str(i) for i in wanted if str(i)] if isinstance(wanted, list) else []
+        devices = CONFIG.get("devices", [])
+        if ids:
+            wanted_set = set(ids)
+            targets = [
+                d for d in devices
+                if str(d.get("id", "")) in wanted_set and d.get("enabled", True)
+            ]
+        else:
+            targets = [d for d in devices if d.get("enabled", True)]
+
+        results: list[dict] = []
+        for device in targets:
+            device_id = str(device.get("id", ""))
+            status, payload = self._install_plugin_result(device_id)
+            entry: dict[str, object] = {
+                "device_id": device_id,
+                "name": device.get("name") or device_id,
+                "ok": bool(payload.get("ok")),
+            }
+            if payload.get("ok"):
+                res = payload.get("result") or {}
+                entry["result"] = {
+                    k: res.get(k)
+                    for k in ("arch", "package_manager", "package", "package_version",
+                              "verified", "agent_version", "model")
+                }
+                entry["log"] = str(res.get("log") or "")[-3000:]
+            else:
+                entry["error"] = payload.get("error") or f"HTTP {status}"
+                entry["code"] = payload.get("code")
+                entry["output"] = (payload.get("output") or "")[-3000:]
+            results.append(entry)
+
+        success = sum(1 for r in results if r.get("ok"))
+        failed = len(results) - success
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "batch_install_plugins",
+            "params": {
+                "device_ids": [r["device_id"] for r in results],
+                "success": success,
+                "failed": failed,
+            },
+            "source": "web",
+            "status": "success" if results and failed == 0 else ("partial" if success else "failed"),
+        })
+        self._json(200, {
+            "ok": True,
+            "results": results,
+            "success": success,
+            "failed": failed,
+        })
+
+    @staticmethod
+    def _parse_batch_device_line(line: str) -> dict | None:
+        raw = line.strip()
+        if not raw or raw.startswith("#"):
+            return None
+        if "|" in raw:
+            parts = [p.strip() for p in raw.split("|")]
+        elif "\t" in raw:
+            parts = [p.strip() for p in raw.split("\t")]
+        elif "," in raw:
+            parts = [p.strip() for p in raw.split(",")]
+        else:
+            parts = raw.split()
+        if len(parts) == 1:
+            host = parts[0]
+            return {
+                "name": f"路由器-{host}",
+                "gateway_ip": host,
+                "username": "root",
+                "password": "",
+                "api_token": "",
+            }
+        while len(parts) < 5:
+            parts.append("")
+        return {
+            "name": parts[0] or f"路由器-{parts[1]}",
+            "gateway_ip": parts[1],
+            "username": parts[2] or "root",
+            "password": parts[3],
+            "api_token": parts[4].strip(),
+        }
+
+    def _handle_batch_add(self, body: dict) -> None:
+        entries: list[tuple[int, dict]] = []
+        if isinstance(body.get("devices"), list):
+            for idx, item in enumerate(body["devices"], start=1):
+                if isinstance(item, dict):
+                    entries.append((idx, {
+                        k: str(item.get(k) or "")
+                        for k in ("name", "gateway_ip", "username", "password", "api_token")
+                    }))
+        else:
+            text = str(body.get("text") or "")
+            for idx, line in enumerate(text.splitlines(), start=1):
+                parsed = self._parse_batch_device_line(line)
+                if parsed:
+                    entries.append((idx, parsed))
+        if not entries:
+            self._json(400, {
+                "ok": False,
+                "error": "没有可添加的路由器，请按每行 名称|网关IP|用户名|密码|API Token 填写",
+            })
+            return
+
+        existing_devices = list(CONFIG.get("devices", []))
+        used_ids = {str(d.get("id", "")) for d in existing_devices}
+        seen_urls: dict[str, dict] = {}
+        results: list[dict] = []
+        records: list[dict] = []
+        env_updates: dict[str, str] = {}
+        applied: list[tuple[str, dict]] = []
+
+        for line_no, entry in entries:
+            try:
+                name = str(entry.get("name") or "").strip() or "路由器"
+                gateway_ip = str(entry.get("gateway_ip") or "").strip()
+                username = str(entry.get("username") or "root").strip() or "root"
+                password = str(entry.get("password") or "")
+                api_token = str(entry.get("api_token") or "").strip()
+                if not gateway_ip:
+                    raise ValueError("网关 IP 不能为空")
+                if (len(name) > 64 or len(gateway_ip) > 255 or len(username) > 64
+                        or len(password) > 256 or len(api_token) > 512):
+                    raise ValueError("输入内容过长")
+                if any(
+                    ch in value
+                    for value in (name, gateway_ip, username, password, api_token)
+                    for ch in ("\r", "\n")
+                ):
+                    raise ValueError("输入内容不能包含换行")
+                base_url = normalize_base_url(gateway_ip)
+
+                existing = seen_urls.get(base_url)
+                if existing is None:
+                    existing = next(
+                        (d for d in existing_devices if str(d.get("base_url") or "") == base_url),
+                        None,
+                    )
+                if existing is not None:
+                    device_id = str(existing.get("id", ""))
+                    action = "updated"
+                else:
+                    host = gateway_host_from_base_url(base_url) or gateway_ip
+                    slug = re.sub(r"[^a-zA-Z0-9]+", "-", host).strip("-").lower() or f"router-{line_no}"
+                    base_id = f"router-{slug}"
+                    device_id = base_id
+                    suffix = 2
+                    while device_id in used_ids:
+                        device_id = f"{base_id}-{suffix}"
+                        suffix += 1
+                    action = "added"
+
+                public_record: dict[str, object] = {
+                    "id": device_id,
+                    "name": name,
+                    "adapter": "openwrt",
+                    "base_url": base_url,
+                    "username": username,
+                    "enabled": True,
+                    "note": (existing or {}).get("note", "批量添加"),
+                }
+                merged = dict(public_record)
+                merged["password"] = password if password else str((existing or {}).get("password") or "")
+                merged["token"] = api_token if api_token else str((existing or {}).get("token") or "")
+                if password:
+                    env_updates[password_env_name(device_id)] = password
+                if api_token:
+                    env_updates[token_env_name(device_id)] = api_token
+                used_ids.add(device_id)
+                seen_urls[base_url] = merged
+                records.append(public_record)
+                applied.append((device_id, merged))
+                results.append({
+                    "line": line_no,
+                    "ok": True,
+                    "action": action,
+                    "id": device_id,
+                    "name": name,
+                    "gateway_ip": gateway_host_from_base_url(base_url) or gateway_ip,
+                    "base_url": base_url,
+                })
+            except Exception as exc:  # noqa: BLE001
+                results.append({
+                    "line": line_no,
+                    "ok": False,
+                    "name": entry.get("name") or "",
+                    "gateway_ip": entry.get("gateway_ip") or "",
+                    "error": str(exc),
+                })
+
+        if not records:
+            self._json(400, {"ok": False, "error": "批量添加失败", "results": results})
+            return
+
+        try:
+            upsert_device_records(records)
+            if env_updates:
+                update_device_env(env_updates)
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {
+                "ok": False,
+                "error": f"保存批量设备配置失败：{exc}",
+                "results": results,
+            })
+            return
+
+        for device_id, record in applied:
+            target = next(
+                (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
+                None,
+            )
+            if target is None:
+                target = {k: v for k, v in record.items() if k not in {"password", "token"}}
+                target["password"] = record.get("password", "")
+                target["token"] = record.get("token", "")
+                CONFIG.setdefault("devices", []).append(target)
+            else:
+                target.update({k: v for k, v in record.items() if k not in {"password", "token"}})
+                if record.get("password"):
+                    target["password"] = record["password"]
+                if record.get("token"):
+                    target["token"] = record["token"]
+            if record.get("password"):
+                os.environ[password_env_name(device_id)] = str(record["password"])
+            if record.get("token"):
+                os.environ[token_env_name(device_id)] = str(record["token"])
+            if target.get("enabled", True):
+                try:
+                    ADAPTERS[device_id] = create_adapter(target)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("创建设备适配器失败 %s: %s", device_id, exc)
+
+        added = sum(1 for r in results if r.get("ok") and r.get("action") == "added")
+        updated = sum(1 for r in results if r.get("ok") and r.get("action") == "updated")
+        failed = sum(1 for r in results if not r.get("ok"))
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "batch_add_devices",
+            "params": {
+                "added": added,
+                "updated": updated,
+                "failed": failed,
+                "devices": [
+                    {"id": r["id"], "name": r["name"], "gateway_ip": r["gateway_ip"]}
+                    for r in results if r.get("ok")
+                ],
+            },
+            "source": "web",
+            "status": "success" if failed == 0 else "partial",
+        })
+        self._json(200, {
+            "ok": True,
+            "results": results,
+            "added": added,
+            "updated": updated,
+            "failed": failed,
+            "devices": self._device_summaries(),
+        })
+
+    def _poll_one(self, device_id: str, name: str) -> dict:
+        try:
+            snap = MONITOR.poll_now(device_id)
+            return {
+                "device_id": device_id,
+                "name": name,
+                "ok": True,
+                "ts": snap.get("ts"),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "device_id": device_id,
+                "name": name,
+                "ok": False,
+                "error": str(exc),
+            }
+
+    def _handle_poll_all(self) -> None:
+        targets = [
+            (str(d.get("id", "")), str(d.get("name") or d.get("id", "")))
+            for d in CONFIG.get("devices", [])
+            if d.get("enabled", True) and str(d.get("id", "")) in ADAPTERS
+        ]
+        if not targets:
+            self._json(200, {"ok": True, "results": []})
+            return
+        results: list[dict] = []
+        with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+            futures = [pool.submit(self._poll_one, device_id, name) for device_id, name in targets]
+            for future in futures:
+                results.append(future.result())
+        order = {device_id: idx for idx, (device_id, _name) in enumerate(targets)}
+        results.sort(key=lambda item: order.get(str(item.get("device_id")), 999))
+        self._json(200, {"ok": True, "results": results})
+
+    def _aggregate_overview(self) -> dict:
+        devices = CONFIG.get("devices", [])
+        items: list[dict] = []
+        online_count = error_count = never_count = disabled_count = 0
+        cpu_vals: list[float] = []
+        memory_used = memory_available = memory_total = 0.0
+        conntrack_count = conntrack_max = 0
+        clients_online = clients_total = 0
+        wan_ok = wan_total = 0
+        ppe_acc: dict[str, dict[str, float]] = {}
+
+        for device in devices:
+            device_id = str(device.get("id", ""))
+            pub = public_device_config(device)
+            item: dict[str, object] = {
+                "id": device_id,
+                "name": device.get("name") or device_id,
+                "enabled": bool(device.get("enabled", True)),
+                "base_url": pub.get("base_url"),
+                "gateway_ip": pub.get("gateway_ip"),
+                "has_password": pub.get("has_password"),
+                "has_token": pub.get("has_token"),
+            }
+            if not item["enabled"]:
+                item["last_status"] = "disabled"
+                disabled_count += 1
+                items.append(item)
+                continue
+            snap = MONITOR.latest(device_id)
+            if not snap:
+                item["last_status"] = "never_polled"
+                never_count += 1
+                items.append(item)
+                continue
+            item["last_ts"] = snap.get("ts")
+            if not snap.get("ok"):
+                item["last_status"] = "error"
+                item["error"] = snap.get("error")
+                error_count += 1
+                items.append(item)
+                continue
+
+            data = snap.get("data") or {}
+            system = data.get("system") or {}
+            memory = system.get("memory") or {}
+            conntrack = system.get("conntrack") or {}
+            dev = data.get("device") or {}
+            wan = data.get("wan") or {}
+            clients = data.get("clients", []) or []
+            ppe = (data.get("hnat") or {}).get("ppe") or []
+            online = data.get("online", True) is not False
+            online_clients = sum(1 for c in clients if c.get("online", True) is not False)
+            ppe_items = [
+                {
+                    "id": p.get("id"),
+                    "usage_pct": p.get("usage_pct"),
+                    "bound": p.get("bound"),
+                    "total": p.get("total"),
+                }
+                for p in ppe if isinstance(p, dict)
+            ]
+            item.update({
+                "last_status": "online" if online else "offline",
+                "online": online,
+                "simulated": bool(data.get("simulated")),
+                "model": dev.get("model"),
+                "firmware": dev.get("firmware"),
+                "cpu_usage_pct": system.get("cpu_usage_pct"),
+                "memory_usage_pct": memory.get("usage_pct"),
+                "memory_used": memory.get("used"),
+                "memory_available": memory.get("available"),
+                "memory_total": memory.get("total"),
+                "conntrack_count": conntrack.get("count"),
+                "conntrack_max": conntrack.get("max"),
+                "clients_online": online_clients,
+                "clients_total": len(clients),
+                "wan_status": wan.get("status"),
+                "wan_internet": wan.get("internet"),
+                "ppe": ppe_items,
+            })
+            if online:
+                online_count += 1
+                cpu = system.get("cpu_usage_pct")
+                if isinstance(cpu, (int, float)):
+                    cpu_vals.append(float(cpu))
+                for key in ("used", "available", "total"):
+                    val = memory.get(key)
+                    if isinstance(val, (int, float)):
+                        if key == "used":
+                            memory_used += float(val)
+                        elif key == "available":
+                            memory_available += float(val)
+                        else:
+                            memory_total += float(val)
+                ct_count = conntrack.get("count")
+                ct_max = conntrack.get("max")
+                if isinstance(ct_count, (int, float)):
+                    conntrack_count += int(ct_count)
+                if isinstance(ct_max, (int, float)):
+                    conntrack_max += int(ct_max)
+                clients_online += online_clients
+                clients_total += len(clients)
+                if isinstance(wan.get("internet"), bool):
+                    wan_total += 1
+                    if wan["internet"]:
+                        wan_ok += 1
+                for p in ppe_items:
+                    pid = f"PPE{p.get('id')}" if str(p.get("id", "")).isdigit() else str(p.get("id") or "PPE")
+                    slot = ppe_acc.setdefault(pid, {"usage_sum": 0.0, "usage_n": 0.0, "bound": 0.0, "total": 0.0})
+                    usage = p.get("usage_pct")
+                    if isinstance(usage, (int, float)):
+                        slot["usage_sum"] += float(usage)
+                        slot["usage_n"] += 1.0
+                    if isinstance(p.get("bound"), (int, float)):
+                        slot["bound"] += float(p["bound"])
+                    if isinstance(p.get("total"), (int, float)):
+                        slot["total"] += float(p["total"])
+            else:
+                # 快照成功但插件标记 offline 时计入异常，避免汇总遗漏。
+                error_count += 1
+            items.append(item)
+
+        ppe_list = [
+            {
+                "id": pid,
+                "usage_pct": round(acc["usage_sum"] / acc["usage_n"], 1) if acc["usage_n"] else None,
+                "bound": int(acc["bound"]) if acc["bound"] else 0,
+                "total": int(acc["total"]) if acc["total"] else 0,
+            }
+            for pid, acc in sorted(ppe_acc.items())
+        ]
+        mem_pct = round(memory_used / memory_total * 100, 1) if memory_total else None
+        ct_pct = round(conntrack_count / conntrack_max * 100, 1) if conntrack_max else None
+        cpu_avg = round(sum(cpu_vals) / len(cpu_vals), 1) if cpu_vals else None
+        return {
+            "ok": True,
+            "ts": now_iso(),
+            "devices_total": len(devices),
+            "devices_enabled": sum(1 for d in devices if d.get("enabled", True)),
+            "online_count": online_count,
+            "error_count": error_count,
+            "never_count": never_count,
+            "disabled_count": disabled_count,
+            "cpu_usage_pct": cpu_avg,
+            "memory_used": int(memory_used) if memory_used else 0,
+            "memory_available": int(memory_available) if memory_available else 0,
+            "memory_total": int(memory_total) if memory_total else 0,
+            "memory_usage_pct": mem_pct,
+            "conntrack_count": conntrack_count,
+            "conntrack_max": conntrack_max,
+            "conntrack_usage_pct": ct_pct,
+            "clients_online": clients_online,
+            "clients_total": clients_total,
+            "wan_ok": wan_ok,
+            "wan_total": wan_total,
+            "ppe": ppe_list,
+            "devices": items,
+        }
 
     def _handle_access_settings(self, device_id: str, body: dict) -> None:
         username = str(body.get("username") or "").strip()

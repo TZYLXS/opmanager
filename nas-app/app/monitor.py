@@ -47,7 +47,7 @@ class Monitor:
             return
         while not self._stop.is_set():
             cycle_started = time.monotonic()
-            for device_id, adapter in self.adapters.items():
+            for device_id, adapter in list(self.adapters.items()):
                 if not self._device_enabled(device_id):
                     continue
                 try:

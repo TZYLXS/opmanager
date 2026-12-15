@@ -44,7 +44,7 @@ class OpenWrtAdapter(RouterAdapter):
         url = self.base_url.rstrip("/") + path
         headers = {
             "Accept": "application/json, application/gzip, */*",
-            "User-Agent": "opmanager-nas/1.0",
+            "User-Agent": "opmanager-nas/1.1",
         }
         if auth and self.token:
             headers["X-Agent-Token"] = self.token

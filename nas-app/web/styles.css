@@ -52,13 +52,14 @@ code { background: #0b0f14; padding: 1px 6px; border-radius: 5px; color: #9ad; w
 .last-ts { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 #deviceSelect { min-width: 0; max-width: 100%; flex: 0 1 200px; }
 
-select, input {
+select, input, textarea {
   background: var(--panel-2); color: var(--text);
   border: 1px solid var(--border); border-radius: 8px;
   padding: 8px 10px; outline: none;
   min-width: 0; max-width: 100%; font: inherit;
 }
-select:focus, input:focus { border-color: var(--primary); }
+textarea { width: 100%; min-height: 112px; resize: vertical; line-height: 1.5; }
+select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 
 .btn {
   border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
@@ -201,6 +202,24 @@ tr:last-child td { border-bottom: 0; }
 .form-row label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; flex: 1 1 180px; min-width: 0; }
 .form-row select, .form-row input { width: 100%; }
 .form-row .btn { flex: 0 0 auto; }
+.field-label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; }
+.check-list {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 8px; margin-bottom: 12px;
+}
+.check-item {
+  display: flex; align-items: flex-start; gap: 8px; min-width: 0;
+  padding: 9px 10px; background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; font-size: 13px; cursor: pointer;
+}
+.check-item input { width: auto; margin: 3px 0 0; flex: 0 0 auto; }
+.check-item span { min-width: 0; overflow-wrap: anywhere; }
+.link-btn {
+  border: 0; background: none; color: var(--info); padding: 0;
+  cursor: pointer; font: inherit; text-align: left; text-decoration: underline;
+}
+.link-btn:hover { color: var(--text); }
+.device-table { min-width: 920px; }
 .action-stack { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .action-stack .btn { flex: 0 1 auto; }
 .file-list { display: flex; flex-direction: column; gap: 6px; }

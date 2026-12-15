@@ -40,27 +40,47 @@
 
     <section class="view active" data-view="overview">
       <div id="overviewCards" class="card-grid"></div>
-      <div class="panel-grid two">
-        <div class="panel">
-          <div class="panel-head"><h2>设备信息</h2></div>
-          <div id="deviceInfo" class="kv"></div>
+      <div id="aggregatePanel" class="panel hidden">
+        <div class="panel-head">
+          <h2>全部路由器总览</h2>
+          <span id="aggregateCount" class="muted"></span>
         </div>
-        <div class="panel">
-          <div class="panel-head"><h2>系统资源</h2></div>
-          <div id="systemInfo" class="kv"></div>
+        <div class="table-wrap">
+          <table class="device-table">
+            <thead>
+              <tr>
+                <th>路由器</th><th>状态</th><th>型号 / 系统</th><th>CPU</th>
+                <th>内存</th><th>连接数</th><th>终端</th><th>WAN</th><th>上次采集</th>
+              </tr>
+            </thead>
+            <tbody id="aggregateBody"></tbody>
+          </table>
         </div>
+        <p class="muted">点击路由器名称可切换到该设备的详细数据；在顶部下拉菜单选择“全部设备（总览）”可返回本页。</p>
       </div>
-      <div class="panel-grid two">
-        <div class="panel">
-          <div class="panel-head">
-            <h2>HNAT / PPE 使用率</h2>
-            <span id="hnatBadge" class="badge"></span>
+      <div id="detailOverview">
+        <div class="panel-grid two">
+          <div class="panel">
+            <div class="panel-head"><h2>设备信息</h2></div>
+            <div id="deviceInfo" class="kv"></div>
           </div>
-          <div id="ppeView"></div>
+          <div class="panel">
+            <div class="panel-head"><h2>系统资源</h2></div>
+            <div id="systemInfo" class="kv"></div>
+          </div>
         </div>
-        <div class="panel">
-          <div class="panel-head"><h2>WAN / 上联</h2></div>
-          <div id="wanInfo" class="kv"></div>
+        <div class="panel-grid two">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>HNAT / PPE 使用率</h2>
+              <span id="hnatBadge" class="badge"></span>
+            </div>
+            <div id="ppeView"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>WAN / 上联</h2></div>
+            <div id="wanInfo" class="kv"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -203,6 +223,22 @@
 
     <section class="view" data-view="access">
       <div class="panel">
+        <div class="panel-head"><h2>批量添加路由器</h2></div>
+        <form id="batchAddForm" class="form-stack" autocomplete="off">
+          <label class="field-label">每行一台路由器：<code>名称|网关IP|用户名|密码|API Token</code>（用户名可省略默认 root，后两项可留空）
+            <textarea id="batchAddText" name="batch_text" rows="5" placeholder="客厅主路由|192.168.1.1|root|password|&#10;卧室路由|192.168.1.2|root|password|"></textarea>
+          </label>
+          <div class="form-row">
+            <button type="submit" id="batchAddBtn" class="btn primary">批量添加</button>
+            <span id="batchAddStatus" class="muted"></span>
+          </div>
+        </form>
+        <pre id="batchAddResult" class="code-block">尚未添加。</pre>
+        <p class="muted">
+          网关 IP 相同的设备会更新已有接入配置，新网关 IP 会自动生成设备 ID 并加入配置。密码与 API Token 写入 <code>device.env</code>，不回显也不写入 <code>config.json</code>。
+        </p>
+      </div>
+      <div class="panel">
         <div class="panel-head"><h2>路由器接入配置</h2></div>
         <form id="accessForm" class="form-stack" autocomplete="off">
           <div class="form-row">
@@ -242,6 +278,18 @@
         <p class="muted">
           使用接入配置中的用户名、密码与网关 IP 登录路由器，上传本应用内置的路由器插件包并自动配置监听地址、API Token 与开机自启，随后立即巡检验证。
           若 API Token 为空会自动生成并写回 NAS 配置；路由器需已开启 SSH 且 NAS 可访问 22 端口。
+        </p>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>批量安装 / 更新路由器插件</h2></div>
+        <div id="batchInstallDevices" class="check-list"></div>
+        <div class="form-row">
+          <button id="batchInstallBtn" class="btn primary">批量安装选中路由器插件</button>
+          <span id="batchInstallStatus" class="muted"></span>
+        </div>
+        <pre id="batchInstallResult" class="code-block">尚未批量安装。</pre>
+        <p class="muted">
+          勾选需要安装或更新插件的路由器，批量操作会依次通过 SSH 登录每台路由器上传内置插件包并验证；未配置密码的路由器会返回失败原因而不会中断其它设备。
         </p>
       </div>
       <div class="panel">
