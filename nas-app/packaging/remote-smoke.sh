@@ -2,7 +2,7 @@
 # 不经过 fnOS 安装，直接用 NAS 系统 Python 对 FPK 内代码做启动冒烟（临时数据目录，测完即停）。
 set -uo pipefail
 
-APP="/vol2/@appdata/legado-web/devpack/openwrt-manager/src/openwrt-manager/app/server"
+APP="/vol2/@appdata/legado-web/devpack/opmanager/src/opmanager/app/server"
 V="/tmp/om-smoke"
 rm -rf "${V}"
 mkdir -p "${V}/logs"

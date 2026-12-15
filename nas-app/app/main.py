@@ -40,11 +40,11 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-logger = logging.getLogger("openwrt-manager")
+logger = logging.getLogger("opmanager")
 
 
 def setup_logging() -> Path:
-    log_path = LOG_DIR / f"openwrt-manager-{datetime.now():%Y%m%d-%H%M%S}.log"
+    log_path = LOG_DIR / f"opmanager-{datetime.now():%Y%m%d-%H%M%S}.log"
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -582,7 +582,7 @@ def main() -> int:
     port = find_available_port(host, int(CONFIG.get("port", 8891)))
     httpd = ThreadingHTTPServer((host, port), Handler)
     MONITOR.start()
-    logger.info("openwrt-manager %s 启动: http://%s:%s", __version__, host, port)
+    logger.info("opmanager %s 启动: http://%s:%s", __version__, host, port)
     logger.info("日志文件: %s", log_path)
     logger.info("已加载设备适配器: %s", ", ".join(ADAPTERS.keys()) or "(无)")
     print(f"\n  QWRT管理器 已启动: http://{host}:{port}\n  日志: {log_path}\n")

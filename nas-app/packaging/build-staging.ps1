@@ -1,9 +1,9 @@
-# 组装 openwrt-manager（QWRT管理器）fnOS FPK 源码暂存包（不含签名）。
-# 产物：build/openwrt-manager-<version>-src.tar.gz，上传 NAS 后用 fnpack 1.3.4 build+签名。
+# 组装 opmanager（QWRT管理器）fnOS FPK 源码暂存包（不含签名）。
+# 产物：build/opmanager-<version>-src.tar.gz，上传 NAS 后用 fnpack 1.3.4 build+签名。
 $ErrorActionPreference = 'Stop'
 
 $proj = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$pkgName = 'openwrt-manager'
+$pkgName = 'opmanager'
 
 $version = '0.1.0'
 $initPy = Join-Path $proj 'app\__init__.py'

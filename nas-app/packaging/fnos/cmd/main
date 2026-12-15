@@ -1,8 +1,8 @@
 #!/bin/bash
-# QWRT管理器 openwrt-manager - fnOS 生命周期脚本（start/stop/status/restart）
+# QWRT管理器 opmanager - fnOS 生命周期脚本（start/stop/status/restart）
 # 纯 Python 标准库服务，使用 NAS 系统 python3，无第三方依赖。
 
-APPNAME="${TRIM_APPNAME:-openwrt-manager}"
+APPNAME="${TRIM_APPNAME:-opmanager}"
 APPDEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
 PID_FILE="${DATA_DIR}/app.pid"

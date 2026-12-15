@@ -1,11 +1,11 @@
-# QWRT管理器（openwrt-manager）
+# QWRT管理器（opmanager）
 
 面向刷了 QWRT/OpenWrt 的路由器与飞牛 fnOS NAS 的本地管理套件：路由器端安装轻量插件（Go Agent + LuCI 页面），NAS 端安装「QWRT管理器」应用（端口 8891），实时采集并展示路由器状态，支持重启、修改 Wi-Fi、Wi-Fi 重载、WoL 唤醒、配置备份，以及从 NAS 管理端一键给 QWRT/OpenWRT 安装或更新路由器插件。
 
 已在以下环境实测通过：
 
 - 路由器：360T7（Qihoo 360T7 / MediaTek MT7981 / 2 核 Cortex-A53），QWRT R25.9.18（OpenWrt 24.10.2，kernel 6.6.106，aarch64）
-- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `openwrt-manager`，版本 1.0，端口 8891
+- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.0，端口 8891
 
 ## 组成
 
@@ -15,7 +15,7 @@
 | 路由器 LuCI 页面 | `router-plugin/openwrt` | 旧版 Lua LuCI 控制器/CBI/视图，菜单「服务 -> QWRT管理器」 |
 | 路由器安装包 | `dist/openwrt-manager-agent_1.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
 | NAS 应用源码 | `nas-app/` | Python 标准库后端 + 原生前端，无第三方依赖（一键安装使用 NAS 自带的 sshpass + ssh） |
-| NAS 安装包 | `dist/openwrt-manager_1.0.0_x86_64.fpk` | 已签名 fnOS FPK，约 11.6 MB（内含 arm64/armv7 插件包；清单版本 1.0.0 为 fnpack x.y.z 格式要求，应用内显示 1.0） |
+| NAS 安装包 | `dist/opmanager_1.0.0_x86_64.fpk` | 已签名 fnOS FPK，约 11.6 MB（内含 arm64/armv7 插件包；清单版本 1.0.0 为 fnpack x.y.z 格式要求，应用内显示 1.0） |
 | 跨网段中继 | `scripts/tcp_relay.py` | 仅在 NAS 无法直达路由器 LAN 时临时使用 |
 
 ## 已展示指标
@@ -62,10 +62,10 @@ LuCI 页面可查看运行状态、监听地址、令牌、最近操作与日志
 
 ## NAS 端安装与配置
 
-1. 在 fnOS 应用中心安装 `openwrt-manager_1.0.0_x86_64.fpk`。
+1. 在 fnOS 应用中心安装 `opmanager_1.0.0_x86_64.fpk`。
 2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写并保存用户名、密码、路由器网关 IP 与 API Token；密码与 API Token 留空表示保持原值，保存后立即生效并巡检一次。
 3. 直接在「接入」菜单点击「一键安装 / 更新路由器插件」即可通过 SSH 安装或更新路由器插件（需路由器开启 SSH，NAS 可访问 22 端口）。插件包已内置在 NAS 应用中，无需手动上传。
-4. 也可手工编辑数据目录 `/vol2/@appdata/openwrt-manager/config.json`，设备项示例：
+4. 也可手工编辑数据目录 `/vol2/@appdata/opmanager/config.json`，设备项示例：
 
 ```json
 {
@@ -84,7 +84,7 @@ LuCI 页面可查看运行状态、监听地址、令牌、最近操作与日志
 }
 ```
 
-5. 手工写入令牌环境变量文件 `/vol2/@appdata/openwrt-manager/device.env`（权限 600）：
+5. 手工写入令牌环境变量文件 `/vol2/@appdata/opmanager/device.env`（权限 600）：
 
 ```sh
 RM_TOKEN_QWRT_360T7='<路由器 /etc/config/openwrt_manager 中的 token>'
@@ -92,9 +92,9 @@ RM_TOKEN_QWRT_360T7='<路由器 /etc/config/openwrt_manager 中的 token>'
 
 环境变量命名规则：`RM_TOKEN_<设备ID大写，非字母数字转下划线>`，密码对应 `RM_PASSWORD_<设备ID>`。启动脚本用 `set -a` 自动导出，子进程可读取；通过「接入」菜单保存时会自动原子更新该文件并保持 600 权限。
 
-6. 启动应用：`sudo appcenter-cli start openwrt-manager`，访问 `http://<NAS IP>:8891/`。
+6. 启动应用：`sudo appcenter-cli start opmanager`，访问 `http://<NAS IP>:8891/`。
 
-> 修改配置或 `device.env` 后需重启应用：`sudo appcenter-cli stop openwrt-manager && sudo appcenter-cli start openwrt-manager`。管理应用必须使用 `appcenter-cli`（普通用户执行会因 rpcbroker 权限失败，需 sudo）。本地 `cmd/main` 直接执行 start 需要 `TRIM_APPDEST` 等环境变量，不建议手工调用。
+> 修改配置或 `device.env` 后需重启应用：`sudo appcenter-cli stop opmanager && sudo appcenter-cli start opmanager`。管理应用必须使用 `appcenter-cli`（普通用户执行会因 rpcbroker 权限失败，需 sudo）。本地 `cmd/main` 直接执行 start 需要 `TRIM_APPDEST` 等环境变量，不建议手工调用。
 
 ## 跨网段访问说明
 
@@ -149,8 +149,8 @@ NAS FPK（在 NAS devpack 目录用 fnpack 1.3.4 签名构建）：
 ```powershell
 # 本地组装源码包（自动把 router-plugin/dist 中最新 arm64/armv7 ipk/apk 内置到 router-packages）后上传 NAS，远端执行 remote-build.sh
 & 'D:\iot\openwrt-manager\nas-app\packaging\build-staging.ps1'
-# 上传 build/openwrt-manager-<ver>-src.tar.gz 到 NAS devpack/openwrt-manager 后：
-bash /vol2/@appdata/legado-web/devpack/openwrt-manager/remote-build.sh <ver>
+# 上传 build/opmanager-<ver>-src.tar.gz 到 NAS devpack/opmanager 后：
+bash /vol2/@appdata/legado-web/devpack/opmanager/remote-build.sh <ver>
 ```
 
 ## 产物校验

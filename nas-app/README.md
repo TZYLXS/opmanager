@@ -1,6 +1,6 @@
-# QWRT管理器 NAS 端（openwrt-manager）
+# QWRT管理器 NAS 端（opmanager）
 
-飞牛 fnOS 应用「QWRT管理器」的源码目录，包名 `openwrt-manager`，默认监听端口 `8891`。完整项目说明、安装配置与协议见上级目录 `README.md`。
+飞牛 fnOS 应用「QWRT管理器」的源码目录，包名 `opmanager`，默认监听端口 `8891`。完整项目说明、安装配置与协议见上级目录 `README.md`。
 
 ## 本地运行
 
@@ -15,7 +15,7 @@ python -m app.main
 
 - `RM_HOST`：监听地址（fnOS 启动脚本默认 `0.0.0.0`）
 - `RM_PORT`：监听端口（默认 `8891`）
-- `RM_DATA_DIR`：数据目录（配置、日志、状态、事件、审计、备份），fnOS 下为 `/vol2/@appdata/openwrt-manager`
+- `RM_DATA_DIR`：数据目录（配置、日志、状态、事件、审计、备份），fnOS 下为 `/vol2/@appdata/opmanager`
 - `RM_TOKEN_<设备ID>`：路由器插件令牌，命名规则见上级 README
 
 ## 目录
@@ -30,7 +30,7 @@ python -m app.main
 
 ## 安装说明
 
-在 NAS 上：`sudo appcenter-cli install-fpk /tmp/openwrt-manager.fpk`。若已安装同版本，安装器会判定已安装而不替换文件；升级需提高版本后重装，或先 `sudo appcenter-cli uninstall openwrt-manager` 再全新安装（数据目录 `/vol2/@appdata/openwrt-manager` 会保留）。
+在 NAS 上：`sudo appcenter-cli install-fpk /tmp/opmanager.fpk`。若已安装同版本，安装器会判定已安装而不替换文件；升级需提高版本后重装，或先 `sudo appcenter-cli uninstall opmanager` 再全新安装（数据目录 `/vol2/@appdata/opmanager` 会保留）。
 
 启动应用后检查：
 

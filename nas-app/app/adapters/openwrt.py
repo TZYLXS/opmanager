@@ -44,7 +44,7 @@ class OpenWrtAdapter(RouterAdapter):
         url = self.base_url.rstrip("/") + path
         headers = {
             "Accept": "application/json, application/gzip, */*",
-            "User-Agent": "openwrt-manager-nas/0.1",
+            "User-Agent": "opmanager-nas/1.0",
         }
         if auth and self.token:
             headers["X-Agent-Token"] = self.token
@@ -240,7 +240,7 @@ class OpenWrtAdapter(RouterAdapter):
             if match:
                 filename = match.group(1)
         if not filename:
-            filename = f"openwrt-manager-backup-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
+            filename = f"opmanager-backup-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
         filename = filename.replace("\\", "/").split("/")[-1] or "backup.tar.gz"
         mime = str(lower_headers.get("content-type") or "application/gzip").split(";")[0].strip()
         return filename, body, mime or "application/gzip"

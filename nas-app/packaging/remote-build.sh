@@ -5,8 +5,8 @@ set -euo pipefail
 
 VER="${1:-0.1.0}"
 BASE="/vol2/@appdata/legado-web/devpack"
-PKGROOT="${BASE}/openwrt-manager"
-TAR="${PKGROOT}/openwrt-manager-${VER}-src.tar.gz"
+PKGROOT="${BASE}/opmanager"
+TAR="${PKGROOT}/opmanager-${VER}-src.tar.gz"
 FN="${BASE}/fnpack-1.3.4"
 export HOME="${BASE}"
 
@@ -19,7 +19,7 @@ cd "${PKGROOT}"
 rm -rf src
 mkdir -p src
 tar xzf "${TAR}" -C src
-APP="${PKGROOT}/src/openwrt-manager"
+APP="${PKGROOT}/src/opmanager"
 [ -f "${APP}/manifest" ] || { echo "manifest 缺失: ${APP}"; exit 1; }
 chmod +x "${APP}"/cmd/*
 
