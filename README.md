@@ -13,9 +13,9 @@
 | --- | --- | --- |
 | 路由器插件源码 | `router-plugin/agent` | Go 编写的 `openwrt-manager-agent`，监听 `0.0.0.0:8898` |
 | 路由器 LuCI 页面 | `router-plugin/openwrt` | 旧版 Lua LuCI 控制器/CBI/视图，菜单「服务 -> QWRT管理器」 |
-| 路由器安装包 | `dist/openwrt-manager-agent_1.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
+| 路由器安装包 | `dist/openwrt-manager-agent_1.0.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
 | NAS 应用源码 | `nas-app/` | Python 标准库后端 + 原生前端，无第三方依赖（一键安装使用 NAS 自带的 sshpass + ssh） |
-| NAS 安装包 | `dist/opmanager_1.1.0_x86_64.fpk` | 已签名 fnOS FPK（内含 arm64/armv7 插件包；清单版本 1.1.0 为 fnpack x.y.z 格式要求，应用内显示 1.1） |
+| NAS 安装包 | `dist/opmanager_1.1.0_x86_64.fpk` | 已签名 fnOS FPK（内含 1.0.0 arm64/armv7 插件包；清单版本 1.1.0 为 fnpack x.y.z 格式要求，应用内显示 1.1） |
 | 跨网段中继 | `scripts/tcp_relay.py` | 仅在 NAS 无法直达路由器 LAN 时临时使用 |
 
 ## 已展示指标
@@ -44,7 +44,7 @@
 路由器为 aarch64 时：
 
 ```sh
-opkg install openwrt-manager-agent_1.0_arm64.ipk
+opkg install openwrt-manager-agent_1.0.0_arm64.ipk
 /etc/init.d/openwrt_manager enable
 /etc/init.d/openwrt_manager start
 ```

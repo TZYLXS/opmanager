@@ -7,10 +7,10 @@
     python scripts/build_pkg.py --build    # 先调 go 交叉编译再打包
 
 产物：
-    dist/openwrt-manager-agent_1.0_arm64.ipk
-    dist/openwrt-manager-agent_1.0_armv7.ipk
-    dist/openwrt-manager-agent_1.0_arm64.apk
-    dist/openwrt-manager-agent_1.0_armv7.apk
+    dist/openwrt-manager-agent_1.0.0_arm64.ipk
+    dist/openwrt-manager-agent_1.0.0_armv7.ipk
+    dist/openwrt-manager-agent_1.0.0_arm64.apk
+    dist/openwrt-manager-agent_1.0.0_armv7.apk
     dist/SHA256SUMS
 """
 
@@ -31,7 +31,7 @@ LUCI = ROOT / "openwrt" / "luci-app-openwrt-manager"
 AGENT = ROOT / "agent"
 
 PKG_NAME = "luci-app-openwrt-manager"
-PKG_VERSION = "1.0"
+PKG_VERSION = "1.0.0"
 PKG_RELEASE = "1"
 MAINTAINER = "QWRT Manager <openwrt-manager@local>"
 DESCRIPTION = ("QWRT管理器路由插件：向飞牛 NAS 暴露 OpenWRT/QWRT 状态（路由器型号、处理器/SoC、系统版本、"
