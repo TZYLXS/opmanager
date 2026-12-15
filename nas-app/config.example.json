@@ -1,0 +1,17 @@
+{
+  "host": "127.0.0.1",
+  "port": 8891,
+  "poll_interval_sec": 5,
+  "weak_rssi_dbm": -75,
+  "offline_after_missed_polls": 2,
+  "devices": [
+    {
+      "id": "qwrt-360t7",
+      "name": "360T7 (QWRT)",
+      "adapter": "openwrt",
+      "base_url": "http://192.168.1.1:8898",
+      "enabled": true,
+      "note": "路由器端需安装 luci-app-openwrt-manager 并运行 openwrt-manager-agent；访问令牌通过环境变量 RM_TOKEN_QWRT_360T7 注入，不要写入本文件。若 NAS 无法直达 192.168.1.1，可把 base_url 改为可达的端口转发/中继地址。"
+    }
+  ]
+}

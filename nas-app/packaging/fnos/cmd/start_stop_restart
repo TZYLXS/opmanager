@@ -1,0 +1,4 @@
+#!/bin/bash
+# fnOS 部分版本通过该入口转发启停操作。
+DIR="$(cd "$(dirname "$0")" && pwd)"
+exec "${DIR}/main" "$@"

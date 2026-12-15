@@ -1,0 +1,238 @@
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any
+
+from .adapters import AdapterError
+from .storage import Store, now_iso
+
+EVENT_COOLDOWN_SEC = 1800
+
+
+class Monitor:
+    """后台定时采集与事件检测。"""
+
+    def __init__(self, config: dict[str, Any], store: Store, adapters: dict[str, Any]):
+        self.config = config
+        self.store = store
+        self.adapters = adapters
+        self.interval = max(1, int(config.get("poll_interval_sec", 5)))
+        self.weak_rssi = int(config.get("weak_rssi_dbm", -75))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.RLock()
+        self._latest: dict[str, dict[str, Any]] = {}
+        self._baseline: set[str] = set()
+        self._cooldown: dict[str, float] = {}
+        self._last_error: dict[str, str] = {}
+
+        for device_id in adapters:
+            cached = store.load_state(f"latest-{device_id}")
+            if cached:
+                self._latest[device_id] = cached
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run, name="router-monitor", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        # 启动后稍等，避免与 HTTP 服务初始化抢输出。
+        if self._stop.wait(1.0):
+            return
+        while not self._stop.is_set():
+            cycle_started = time.monotonic()
+            for device_id, adapter in self.adapters.items():
+                if not self._device_enabled(device_id):
+                    continue
+                try:
+                    self.poll_now(device_id)
+                except Exception as exc:  # 巡检不能因单设备异常退出
+                    self._record_poll_error(device_id, exc)
+            elapsed = time.monotonic() - cycle_started
+            self._stop.wait(max(0.2, self.interval - elapsed))
+
+    def _device_enabled(self, device_id: str) -> bool:
+        for dev in self.config.get("devices", []):
+            if str(dev.get("id")) == device_id:
+                return bool(dev.get("enabled", True))
+        return False
+
+    def poll_now(self, device_id: str) -> dict[str, Any]:
+        adapter = self.adapters[device_id]
+        try:
+            data = adapter.collect()
+        except Exception as exc:
+            self._record_poll_error(device_id, exc)
+            raise
+
+        snapshot = {
+            "ts": now_iso(),
+            "device_id": device_id,
+            "ok": True,
+            "data": data,
+        }
+        with self._lock:
+            self._latest[device_id] = snapshot
+            self._last_error.pop(device_id, None)
+        self.store.append("snapshots", {
+            "ts": snapshot["ts"],
+            "device_id": device_id,
+            "ok": True,
+            "online": data.get("online", True),
+            "simulated": data.get("simulated", False),
+            "summary": self._summary(data),
+        })
+        self.store.save_state(f"latest-{device_id}", snapshot)
+        self._detect_events(device_id, data)
+        return snapshot
+
+    def latest(self, device_id: str | None = None) -> dict[str, Any] | None:
+        with self._lock:
+            if device_id:
+                return self._latest.get(device_id)
+            if not self._latest:
+                return None
+            first = next(iter(self._latest))
+            return self._latest[first]
+
+    def all_latest(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return dict(self._latest)
+
+    def _summary(self, data: dict[str, Any]) -> dict[str, Any]:
+        clients = data.get("clients", []) or []
+        mesh = data.get("mesh", {}) or {}
+        agents = mesh.get("agents", []) or []
+        return {
+            "clients_total": len(clients),
+            "clients_online": sum(1 for c in clients if c.get("online", True)),
+            "mesh_agents": len(agents),
+            "mesh_agents_online": sum(1 for a in agents if a.get("status") == "online"),
+            "wan_online": bool((data.get("wan") or {}).get("internet", True)),
+        }
+
+    def _emit(self, device_id: str, event_type: str, level: str, message: str,
+              subject: str = "", extra: dict[str, Any] | None = None,
+              cooldown_key: str = "", cooldown_sec: int = 0) -> None:
+        key = f"{device_id}:{event_type}:{subject or message}"
+        if cooldown_key:
+            key = f"{device_id}:{cooldown_key}"
+        now = time.time()
+        if cooldown_sec and key in self._cooldown and now - self._cooldown[key] < cooldown_sec:
+            return
+        self._cooldown[key] = now
+        event = {
+            "device_id": device_id,
+            "type": event_type,
+            "level": level,
+            "message": message,
+            "subject": subject,
+        }
+        if extra:
+            event["extra"] = extra
+        self.store.append("events", event)
+
+    def _record_poll_error(self, device_id: str, exc: Exception) -> None:
+        message = str(exc) or exc.__class__.__name__
+        previous = self._last_error.get(device_id)
+        self._last_error[device_id] = message
+        snapshot = {
+            "ts": now_iso(),
+            "device_id": device_id,
+            "ok": False,
+            "error": message,
+            "error_type": exc.__class__.__name__,
+        }
+        with self._lock:
+            self._latest[device_id] = snapshot
+        self.store.save_state(f"latest-{device_id}", snapshot)
+        # 同一错误不重复刷事件；恢复时发一条恢复事件。
+        if previous != message:
+            self._emit(
+                device_id,
+                "poll_error",
+                "warning",
+                f"采集失败：{message}",
+                cooldown_key=f"error:{exc.__class__.__name__}",
+                cooldown_sec=EVENT_COOLDOWN_SEC,
+            )
+
+    def _detect_events(self, device_id: str, data: dict[str, Any]) -> None:
+        baseline_key = f"{device_id}:clients"
+        initialized = baseline_key in self._baseline
+        clients = data.get("clients", []) or []
+        current: dict[str, dict[str, Any]] = {}
+        for client in clients:
+            mac = str(client.get("mac") or client.get("ip") or "").upper()
+            if not mac:
+                continue
+            current[mac] = client
+
+        if initialized:
+            previous = self.store.load_state(f"clients-{device_id}") or {}
+
+            # 弱信号只在“新进入弱阈值/进一步恶化”时提醒，避免服务重启后重复告警。
+            for mac, client in current.items():
+                rssi = client.get("rssi_dbm")
+                prev_rssi = (previous.get(mac) or {}).get("rssi_dbm")
+                newly_weak = not isinstance(prev_rssi, (int, float)) or prev_rssi > self.weak_rssi
+                if (
+                    not client.get("wired")
+                    and isinstance(rssi, (int, float))
+                    and rssi <= self.weak_rssi
+                    and newly_weak
+                ):
+                    name = client.get("name") or mac
+                    self._emit(
+                        device_id,
+                        "weak_signal",
+                        "info",
+                        f"{name} 信号较弱（{rssi} dBm）",
+                        subject=mac,
+                        extra={"rssi_dbm": rssi, "ip": client.get("ip")},
+                        cooldown_key=f"weak:{mac}",
+                        cooldown_sec=EVENT_COOLDOWN_SEC,
+                    )
+
+            prev_macs = set(previous.keys())
+            cur_macs = set(current.keys())
+            for mac in sorted(cur_macs - prev_macs):
+                c = current[mac]
+                self._emit(
+                    device_id, "client_online", "info",
+                    f"新终端接入：{c.get('name') or mac}（{c.get('ip', '-')}）",
+                    subject=mac, extra={"ip": c.get("ip"), "connection": c.get("connection")},
+                )
+            for mac in sorted(prev_macs - cur_macs):
+                c = previous.get(mac, {})
+                self._emit(
+                    device_id, "client_offline", "info",
+                    f"终端离开：{c.get('name') or mac}（{c.get('ip', '-')}）",
+                    subject=mac,
+                )
+        else:
+            self._baseline.add(baseline_key)
+
+        self.store.save_state(f"clients-{device_id}", current)
+
+        wan = data.get("wan") or {}
+        if wan and wan.get("internet") is False:
+            self._emit(device_id, "wan_down", "critical", "WAN/互联网连接断开",
+                       cooldown_key="wan_down", cooldown_sec=300)
+
+        mesh = data.get("mesh") or {}
+        for agent in mesh.get("agents", []) or []:
+            if agent.get("status") not in {"online", "connected"}:
+                self._emit(
+                    device_id, "mesh_agent_offline", "warning",
+                    f"Mesh 从节点离线：{agent.get('name') or agent.get('id')}",
+                    subject=str(agent.get("id", "")),
+                    cooldown_key=f"mesh:{agent.get('id')}",
+                    cooldown_sec=600,
+                )

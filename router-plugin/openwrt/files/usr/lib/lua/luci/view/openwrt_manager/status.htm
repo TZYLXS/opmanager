@@ -1,0 +1,83 @@
+<%
+local sys = require "luci.sys"
+local jsonc = require "luci.jsonc"
+local fs = require "nixio.fs"
+
+local function esc(s)
+	s = tostring(s or "")
+	s = s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;")
+	return s
+end
+
+local st = {}
+local raw = sys.exec("/usr/bin/openwrt-manager-agent status -c /etc/config/openwrt_manager 2>/dev/null")
+if raw and #raw > 0 then
+	local ok, parsed = pcall(jsonc.parse, raw)
+	if ok and type(parsed) == "table" then
+		st = parsed
+	end
+end
+
+local tail = {}
+if fs.access("/tmp/openwrt-manager-agent.log") then
+	local logs = fs.readfile("/tmp/openwrt-manager-agent.log") or ""
+	local lines = {}
+	for line in logs:gmatch("[^\r\n]+") do
+		table.insert(lines, line)
+	end
+	for i = math.max(1, #lines - 29), #lines do
+		table.insert(tail, lines[i])
+	end
+end
+%>
+<style>
+.qm-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:<%= st.running and '#2e7d32' or '#c62828' %>}
+.qm-kv td{padding:3px 14px 3px 0;vertical-align:top}
+.qm-kv td:first-child{color:#666;white-space:nowrap}
+.qm-actions{width:100%;border-collapse:collapse}
+.qm-actions th,.qm-actions td{padding:4px 8px;text-align:left;border-bottom:1px solid #eee;font-size:12px;word-break:break-all}
+.qm-log{max-height:220px;overflow:auto;background:#f7f7f7;padding:8px;font-size:12px;white-space:pre-wrap;word-break:break-all}
+</style>
+<fieldset class="cbi-section">
+	<legend><%:运行状态%></legend>
+	<table class="qm-kv">
+		<tr>
+			<td><%:服务%></td>
+			<td><span class="qm-dot"></span><%= st.running and translate("运行中") or translate("未运行") %></td>
+		</tr>
+		<tr><td><%:版本%></td><td><%= esc(st.version or "-") %></td></tr>
+		<tr><td><%:监听地址%></td><td><%= esc(st.listen or "-") %></td></tr>
+		<tr><td><%:访问令牌%></td><td><%= st.token_set and translate("已配置") or translate("未配置（NAS 无法读取状态）") %></td></tr>
+		<tr><td><%:写操作%></td><td><%= st.allow_write and translate("允许") or translate("禁止") %></td></tr>
+		<tr><td><%:进程 PID%></td><td><%= esc(st.pid or "-") %></td></tr>
+		<% if st.error then %>
+		<tr><td><%:错误%></td><td><%= esc(st.error) %></td></tr>
+		<% end %>
+	</table>
+
+	<% if type(st.recent_actions) == "table" and #st.recent_actions > 0 then %>
+	<h4><%:最近操作%></h4>
+	<table class="qm-actions">
+		<tr><th><%:时间%></th><th><%:动作%></th><th><%:结果%></th><th>耗时</th><th><%:详情%></th></tr>
+		<%
+		for i = #st.recent_actions, 1, -1 do
+			local a = st.recent_actions[i]
+			if type(a) == "table" then
+		%>
+		<tr>
+			<td><%= esc(a.time or "-") %></td>
+			<td><%= esc(a.action or "-") %><%= a.dry_run and " (dry-run)" or "" %></td>
+			<td><%= a.ok and translate("成功") or translate("失败") %></td>
+			<td><%= esc(a.took_ms or 0) %> ms</td>
+			<td><%= esc(a.error or "") %></td>
+		</tr>
+		<%
+			end
+		end
+		%>
+	</table>
+	<% end %>
+
+	<h4><%:最近日志%></h4>
+	<pre class="qm-log"><%= #tail > 0 and esc(table.concat(tail, "\n")) or translate("暂无日志") %></pre>
+</fieldset>

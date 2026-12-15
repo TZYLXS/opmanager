@@ -1,0 +1,37 @@
+#!/bin/sh
+# rpcd 接口：供 LuCI 状态页调用 openwrt-manager-agent
+
+BIN=/usr/bin/openwrt-manager-agent
+CONF=/etc/config/openwrt_manager
+INIT=/etc/init.d/openwrt_manager
+
+case "$1" in
+list)
+	cat <<'EOF'
+{"status":{},"logs":{"lines":0},"restart":{}}
+EOF
+	;;
+call)
+	method="$2"
+	case "$method" in
+	status)
+		exec "$BIN" status -c "$CONF" 2>/dev/null
+		;;
+	logs)
+		LINES="$(sed -n 's/.*"lines"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
+		[ -z "$LINES" ] && LINES=100
+		exec "$BIN" logs -n "$LINES" -json -c "$CONF" 2>/dev/null
+		;;
+	restart)
+		"$INIT" restart >/dev/null 2>&1
+		echo '{"ok":true}'
+		;;
+	*)
+		echo '{"ok":false,"error":"unknown method"}'
+		;;
+	esac
+	;;
+*)
+	echo '{"ok":false,"error":"usage: list | call <method>"}'
+	;;
+esac

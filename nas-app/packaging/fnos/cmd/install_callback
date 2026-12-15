@@ -1,0 +1,12 @@
+#!/bin/bash
+# 安装完成：准备可写数据/日志目录，并放入设备密码环境变量模板。
+mkdir -p "${TRIM_PKGVAR}/logs" 2>/dev/null
+chmod 755 "${TRIM_PKGVAR}" 2>/dev/null
+
+if [ ! -f "${TRIM_PKGVAR}/device.env" ]; then
+  if [ -f "${TRIM_APPDEST}/server/device.env.example" ]; then
+    cp "${TRIM_APPDEST}/server/device.env.example" "${TRIM_PKGVAR}/device.env"
+    chmod 600 "${TRIM_PKGVAR}/device.env" 2>/dev/null
+  fi
+fi
+exit 0

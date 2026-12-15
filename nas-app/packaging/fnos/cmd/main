@@ -1,0 +1,117 @@
+#!/bin/bash
+# QWRT管理器 openwrt-manager - fnOS 生命周期脚本（start/stop/status/restart）
+# 纯 Python 标准库服务，使用 NAS 系统 python3，无第三方依赖。
+
+APPNAME="${TRIM_APPNAME:-openwrt-manager}"
+APPDEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
+PID_FILE="${DATA_DIR}/app.pid"
+LOG_DIR="${DATA_DIR}/logs"
+LOG_FILE="${LOG_DIR}/server.log"
+ERR_FILE="${LOG_DIR}/server.err.log"
+
+mkdir -p "${DATA_DIR}" "${LOG_DIR}" 2>/dev/null
+
+# 用户可在数据目录放置 device.env 注入路由器插件访问令牌等环境变量，例如：
+#   RM_TOKEN_QWRT_360T7='路由器 /etc/config/openwrt_manager 中的 token'
+if [ -f "${DATA_DIR}/device.env" ]; then
+  # shellcheck disable=SC1090
+  set -a
+  . "${DATA_DIR}/device.env"
+  set +a
+fi
+
+export RM_DATA_DIR="${DATA_DIR}"
+export RM_LOG_DIR="${LOG_DIR}"
+export RM_HOST="${RM_HOST:-0.0.0.0}"
+export RM_PORT="${RM_PORT:-8891}"
+export PYTHONUNBUFFERED=1
+export PYTHONIOENCODING=utf-8
+
+is_running() {
+  [ -f "${PID_FILE}" ] || return 1
+  local pid
+  pid="$(cat "${PID_FILE}" 2>/dev/null)"
+  [ -n "${pid}" ] || return 1
+  kill -0 "${pid}" 2>/dev/null
+}
+
+find_python() {
+  if [ -x /usr/bin/python3 ]; then
+    echo /usr/bin/python3
+    return 0
+  fi
+  command -v python3 2>/dev/null
+}
+
+do_start() {
+  if is_running; then
+    return 0
+  fi
+
+  local py
+  py="$(find_python)"
+  if [ -z "${py}" ]; then
+    echo "未找到 python3（fnOS 系统应自带 Python 3.9+）。" >> "${ERR_FILE}"
+    return 1
+  fi
+
+  if [ ! -f "${APPDEST}/server/app/main.py" ]; then
+    echo "服务文件缺失：${APPDEST}/server/app/main.py" >> "${ERR_FILE}"
+    return 1
+  fi
+
+  cd "${APPDEST}/server" || return 1
+  nohup "${py}" -m app.main >> "${LOG_FILE}" 2>> "${ERR_FILE}" &
+  echo $! > "${PID_FILE}"
+  sleep 1
+
+  if is_running; then
+    return 0
+  fi
+  echo "QWRT管理器启动失败，请查看 ${ERR_FILE}" >> "${ERR_FILE}"
+  return 1
+}
+
+do_stop() {
+  if is_running; then
+    local pid
+    pid="$(cat "${PID_FILE}" 2>/dev/null)"
+    kill "${pid}" 2>/dev/null
+    local i=0
+    while [ $i -lt 20 ] && kill -0 "${pid}" 2>/dev/null; do
+      sleep 0.2
+      i=$((i + 1))
+    done
+    kill -9 "${pid}" 2>/dev/null
+  fi
+  rm -f "${PID_FILE}"
+  return 0
+}
+
+case "${1:-}" in
+  start)
+    do_start
+    exit $?
+    ;;
+  stop)
+    do_stop
+    exit 0
+    ;;
+  restart)
+    do_stop
+    sleep 1
+    do_start
+    exit $?
+    ;;
+  status)
+    if is_running; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}"
+    exit 1
+    ;;
+esac

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QWRT管理器</title>
+  <link rel="icon" type="image/png" href="/icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img class="logo" src="/icon.png" alt="QWRT管理器">
+      <div class="brand-text">
+        <h1>QWRT管理器</h1>
+        <span class="sub">OpenWRT / QWRT 路由器管理 · 飞牛 NAS</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <select id="deviceSelect" aria-label="选择设备"></select>
+      <span id="modeBadge" class="badge">未连接</span>
+      <span id="lastTs" class="last-ts">尚未采集</span>
+      <button id="pollBtn" class="btn primary">立即巡检</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="overview">总览</button>
+    <button class="tab" data-tab="ports">网口与流量</button>
+    <button class="tab" data-tab="wifi">Wi-Fi 与操作</button>
+    <button class="tab" data-tab="clients">终端</button>
+    <button class="tab" data-tab="events">事件</button>
+    <button class="tab" data-tab="audit">审计</button>
+    <button class="tab" data-tab="backup">备份</button>
+    <button class="tab" data-tab="access">接入</button>
+  </nav>
+
+  <main class="content">
+    <div id="alert" class="alert hidden"></div>
+
+    <section class="view active" data-view="overview">
+      <div id="overviewCards" class="card-grid"></div>
+      <div class="panel-grid two">
+        <div class="panel">
+          <div class="panel-head"><h2>设备信息</h2></div>
+          <div id="deviceInfo" class="kv"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>系统资源</h2></div>
+          <div id="systemInfo" class="kv"></div>
+        </div>
+      </div>
+      <div class="panel-grid two">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>HNAT / PPE 使用率</h2>
+            <span id="hnatBadge" class="badge"></span>
+          </div>
+          <div id="ppeView"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>WAN / 上联</h2></div>
+          <div id="wanInfo" class="kv"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" data-view="ports">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>网口速率与流量统计</h2>
+          <span id="portsCount" class="muted"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>接口</th><th>类型</th><th>链路</th><th>速率</th>
+                <th>MAC / IPv4</th><th>接收流量</th><th>发送流量</th>
+                <th>实时速率</th><th>错包</th>
+              </tr>
+            </thead>
+            <tbody id="portsBody"></tbody>
+          </table>
+        </div>
+        <p class="muted">实时速率由路由器插件两次采样计算；有线口速率取自网卡协商结果，Wi-Fi 口显示协商无线速率。</p>
+      </div>
+    </section>
+
+    <section class="view" data-view="wifi">
+      <div class="panel">
+        <div class="panel-head"><h2>无线网络</h2></div>
+        <div id="wifiView" class="wifi-grid"></div>
+      </div>
+      <div class="panel-grid two">
+        <div class="panel">
+          <div class="panel-head"><h2>修改 Wi-Fi（写入路由器配置）</h2></div>
+          <form id="wifiForm" class="form-stack">
+            <div class="form-row">
+              <label>频段
+                <select name="band"><option value="2.4G">2.4G</option><option value="5G">5G</option></select>
+              </label>
+              <label>状态
+                <select name="enabled">
+                  <option value="">不修改</option>
+                  <option value="true">开启</option>
+                  <option value="false">关闭</option>
+                </select>
+              </label>
+              <label>信道
+                <input name="channel" placeholder="auto / 1 / 36">
+              </label>
+            </div>
+            <div class="form-row">
+              <label>新 SSID
+                <input name="ssid" maxlength="32" placeholder="留空则不修改">
+              </label>
+              <label>新密码
+                <input name="key" type="password" maxlength="63" autocomplete="new-password" placeholder="留空则不修改（8-63 位）">
+              </label>
+              <button type="submit" class="btn danger">保存 Wi-Fi</button>
+            </div>
+          </form>
+          <p class="muted">通过插件写入 UCI wireless 并自动执行 wifi reload；操作需确认并记录审计。</p>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>无线与唤醒操作</h2></div>
+          <div class="action-stack">
+            <button id="wifiReloadBtn" class="btn">重载 Wi-Fi</button>
+          </div>
+          <form id="wolForm" class="form-row">
+            <label>网络唤醒 MAC
+              <input name="mac" placeholder="AA:BB:CC:DD:EE:FF">
+            </label>
+            <button type="submit" class="btn">发送 WoL 魔包</button>
+          </form>
+          <p class="muted">WoL 魔包由路由器在 LAN 广播域发出；重载 Wi-Fi 会让无线客户端短暂断开。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" data-view="clients">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>在线终端</h2>
+          <span id="clientsCount" class="muted"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>名称</th><th>IP</th><th>MAC</th><th>接入方式</th>
+                <th>信号</th><th>速率</th><th>累计流量</th><th>状态</th>
+              </tr>
+            </thead>
+            <tbody id="clientsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" data-view="events">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>巡检事件</h2>
+          <button id="refreshEvents" class="btn">刷新</button>
+        </div>
+        <div id="eventsList" class="event-list"></div>
+      </div>
+    </section>
+
+    <section class="view" data-view="audit">
+      <div class="panel">
+        <div class="panel-head"><h2>操作审计</h2><button id="refreshAudit" class="btn">刷新</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>时间</th><th>操作</th><th>状态</th><th>参数/错误</th></tr></thead>
+            <tbody id="auditBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" data-view="backup">
+      <div class="panel-grid two">
+        <div class="panel">
+          <div class="panel-head"><h2>配置备份</h2></div>
+          <div class="action-stack">
+            <button id="backupBtn" class="btn primary">立即备份路由器配置</button>
+          </div>
+          <div id="backupList" class="file-list"></div>
+          <p class="muted">备份文件保存在飞牛 NAS 应用数据目录的 backups 子目录中。</p>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>路由器操作</h2></div>
+          <div class="action-stack">
+            <button id="rebootBtn" class="btn danger">重启路由器</button>
+          </div>
+          <p class="muted">重启会让路由器断网约 1 分钟，需要二次确认并记录审计。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" data-view="access">
+      <div class="panel">
+        <div class="panel-head"><h2>路由器接入配置</h2></div>
+        <form id="accessForm" class="form-stack" autocomplete="off">
+          <div class="form-row">
+            <label>用户名
+              <input name="username" maxlength="64" placeholder="例如 root" autocomplete="username">
+            </label>
+            <label>密码
+              <input name="password" type="password" maxlength="256" autocomplete="new-password" placeholder="留空保持不变">
+            </label>
+          </div>
+          <div class="form-row">
+            <label>路由器网关 IP
+              <input name="gateway_ip" maxlength="255" placeholder="192.168.1.1">
+            </label>
+            <label>API Token
+              <input name="api_token" type="password" maxlength="512" autocomplete="new-password" placeholder="留空保持不变">
+            </label>
+          </div>
+          <div class="form-row">
+            <button type="submit" id="saveAccessBtn" class="btn primary">保存接入配置</button>
+            <span id="accessStatus" class="muted"></span>
+          </div>
+        </form>
+        <p class="muted">
+          仅填写 IP 时自动使用路由器插件端口 8898，例如 <code>192.168.1.1</code> 会保存为 <code>http://192.168.1.1:8898</code>。
+          密码与 API Token 不会回显，留空表示保持原值；保存后会写入 NAS 数据目录的 <code>config.json</code> 与 <code>device.env</code>，并立即用新配置巡检一次。
+          密码同时用于 SSH 登录路由器（22 端口）执行下方的一键插件安装。
+        </p>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>一键安装 / 更新路由器插件</h2></div>
+        <div class="form-row">
+          <button id="installPluginBtn" class="btn primary">一键安装 / 更新路由器插件</button>
+          <span class="muted">通过 SSH 自动识别 arm64 / armv7 与 opkg / apk</span>
+        </div>
+        <pre id="installResult" class="code-block">尚未安装。</pre>
+        <p class="muted">
+          使用接入配置中的用户名、密码与网关 IP 登录路由器，上传本应用内置的路由器插件包并自动配置监听地址、API Token 与开机自启，随后立即巡检验证。
+          若 API Token 为空会自动生成并写回 NAS 配置；路由器需已开启 SSH 且 NAS 可访问 22 端口。
+        </p>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>路由器插件接入探测</h2></div>
+        <div class="form-row">
+          <button id="probeBtn" class="btn">健康探测（免令牌）</button>
+          <button id="connectBtn" class="btn">验证访问令牌</button>
+        </div>
+        <pre id="probeResult" class="code-block">尚未探测。</pre>
+        <p class="muted">
+          需确保 NAS 能访问路由器 8898 端口（同一二层网段、路由放通或端口转发）。
+          修改接入配置后会自动覆盖 <code>RM_TOKEN_&lt;设备ID&gt;</code> / <code>RM_PASSWORD_&lt;设备ID&gt;</code> 环境变量。
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

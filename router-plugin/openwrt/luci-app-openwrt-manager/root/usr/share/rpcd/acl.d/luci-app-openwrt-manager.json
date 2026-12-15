@@ -1,0 +1,17 @@
+{
+	"luci-app-openwrt-manager": {
+		"description": "Grant access to QWRT管理器 agent status and configuration",
+		"read": {
+			"ubus": {
+				"openwrt_manager": [ "status", "logs" ]
+			},
+			"uci": [ "openwrt_manager" ]
+		},
+		"write": {
+			"ubus": {
+				"openwrt_manager": [ "restart" ]
+			},
+			"uci": [ "openwrt_manager" ]
+		}
+	}
+}

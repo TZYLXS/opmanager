@@ -1,0 +1,4 @@
+#!/bin/bash
+# 升级后停止旧进程，下次启动使用新代码；数据目录保持不变。
+"/var/apps/${TRIM_APPNAME:-openwrt-manager}/cmd/main" stop >/dev/null 2>&1 || true
+exit 0

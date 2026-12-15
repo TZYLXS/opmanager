@@ -1,0 +1,6 @@
+config manager 'main'
+	option enabled '1'
+	option listen '0.0.0.0:8898'
+	option token ''
+	option allow_write '1'
+	option log_limit '200'

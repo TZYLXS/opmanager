@@ -1,0 +1,16 @@
+# 构建输出与打包产物
+build/
+nas-app/build/
+router-plugin/dist/
+dist/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# 本地日志与临时文件
+*.log
+.DS_Store
+Thumbs.db

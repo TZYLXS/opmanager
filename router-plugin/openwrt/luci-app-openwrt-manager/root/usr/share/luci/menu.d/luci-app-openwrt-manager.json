@@ -1,0 +1,13 @@
+{
+	"admin/services/openwrt-manager": {
+		"title": "QWRT管理器",
+		"order": 61,
+		"action": {
+			"type": "view",
+			"path": "openwrt_manager/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-openwrt-manager" ]
+		}
+	}
+}
