@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -259,11 +260,22 @@ class RepoPackageResolver:
             return self._downloaded[name]
         url = str(asset["browser_download_url"])
         target = self._cache_dir / name
+        started = time.monotonic()
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "opmanager-nas/1.2"})
-            with urllib.request.urlopen(req, timeout=60) as resp, open(target, "wb") as fh:
-                shutil.copyfileobj(resp, fh)
+            with urllib.request.urlopen(req, timeout=20) as resp, open(target, "wb") as fh:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    if time.monotonic() - started > 45.0:
+                        raise TimeoutError("下载超过 45 秒仍未完成")
         except Exception as exc:  # noqa: BLE001
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
             raise InstallError(f"下载更新包 {name} 失败：{exc}", code="repo_download_failed") from exc
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         expected = self._load_sums().get(name)
@@ -286,10 +298,17 @@ def install_router_plugin(host: str, username: str, password: str, token: str,
         + (f"，已装插件={router['installed_version']}" if router["installed_version"] else "，当前未安装插件")
     )
 
+    selector_note = ""
     if package_selector is not None:
-        pkg, pkg_version = package_selector(router["arch"], router["package_manager"])
+        selected = package_selector(router["arch"], router["package_manager"])
+        if len(selected) == 3:
+            pkg, pkg_version, selector_note = selected
+        else:
+            pkg, pkg_version = selected
     else:
         pkg, pkg_version = _package_path(router["arch"], router["package_manager"])
+    if selector_note:
+        logs.append(str(selector_note))
     data = pkg.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     remote_tmp = f"/tmp/{pkg.name}"

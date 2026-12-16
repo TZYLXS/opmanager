@@ -39,7 +39,13 @@ from .config import (
     update_config_settings,
     upsert_device_records,
 )
-from .installer import InstallError, RepoPackageResolver, install_router_plugin, parse_repo_spec
+from .installer import (
+    InstallError,
+    RepoPackageResolver,
+    _package_path,
+    install_router_plugin,
+    parse_repo_spec,
+)
 from .monitor import Monitor
 from .reports import TrafficReportManager
 from .storage import Store, now_iso, redact
@@ -529,9 +535,22 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             self._json(502, {"ok": False, "error": f"读取更新源失败：{exc}"})
             return
+        def selector(arch: str, package_manager: str):
+            try:
+                pkg, version = resolver.get(arch, package_manager)
+                return pkg, version, f"更新源 {repo} 已下载匹配插件包 {pkg.name}（版本 {version}）"
+            except InstallError as exc:
+                if exc.code in {"repo_download_failed", "repo_download_timeout", "repo_checksum_failed"}:
+                    pkg, version = _package_path(arch, package_manager)
+                    return pkg, version, (
+                        f"更新源 {repo} 下载失败（{exc}），已回退使用 NAS 应用内置插件包 "
+                        f"{pkg.name}（版本 {version}）"
+                    )
+                raise
+
         self._handle_batch_install(
             body,
-            package_selector=resolver.get,
+            package_selector=selector,
             audit_action="update_plugin_batch",
             extra_params={"repo": repo},
         )
