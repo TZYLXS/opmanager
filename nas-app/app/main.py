@@ -10,6 +10,7 @@ import re
 import secrets
 import socket
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -80,7 +81,7 @@ for device in CONFIG.get("devices", []):
 REPORT_MANAGER = TrafficReportManager(int(CONFIG.get("report_retention_hours", 48)))
 MONITOR = Monitor(CONFIG, STORE, ADAPTERS, REPORT_MANAGER)
 
-DANGEROUS_ACTIONS = {"reboot", "set_wifi", "wifi_reload", "mesh_pair"}
+DANGEROUS_ACTIONS = {"reboot", "set_wifi", "wifi_reload", "mesh_pair", "set_wan", "set_lan"}
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -219,6 +220,35 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = adapter.list_packages()
                 self._json(200, {"ok": True, "device_id": device_id, **result})
+            except AuthError as exc:
+                self._json(401, {"ok": False, "code": "auth_error", "error": str(exc)})
+            except AdapterError as exc:
+                self._json(502, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/network":
+            if query.get("device_id") == "__all__":
+                self._json(400, {"ok": False, "error": "请先在顶部下拉菜单选择一台具体路由器"})
+                return
+            device_id = self._device_id(query)
+            if not device_id:
+                self._json(404, {"ok": False, "error": "没有可用设备，请先在接入菜单添加路由器"})
+                return
+            adapter = ADAPTERS.get(device_id)
+            if not adapter:
+                self._json(404, {"ok": False, "error": "设备不存在或未启用"})
+                return
+            if not hasattr(adapter, "get_network"):
+                self._json(501, {"ok": False, "code": "unsupported", "error": "当前设备适配器不支持网络配置读取"})
+                return
+            try:
+                result = adapter.get_network()
+                self._json(200, {"ok": True, "device_id": device_id,
+                                 "wan": result.get("wan") or {},
+                                 "lan": result.get("lan") or {},
+                                 "dns": result.get("dns") or {}})
             except AuthError as exc:
                 self._json(401, {"ok": False, "code": "auth_error", "error": str(exc)})
             except AdapterError as exc:
@@ -1313,7 +1343,11 @@ class Handler(BaseHTTPRequestHandler):
             "status": "started",
         }
         started = datetime.now()
+        paused = False
         try:
+            if action in {"set_wan", "set_lan"}:
+                MONITOR.pause(device_id)
+                paused = True
             if action == "backup":
                 filename, content, _mime = adapter.backup_config()
                 backup_info = STORE.write_backup(filename, content)
@@ -1321,12 +1355,47 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = adapter.perform(action, params)
 
+            resume_delay = 0.0
+            if action == "set_wan":
+                resume_delay = 3.0
+            elif action == "set_lan":
+                resume_delay = 2.0
+                if isinstance(result, dict) and result.get("lan_ip_changed"):
+                    new_ip = str(result.get("ipaddr") or "").strip()
+                    if new_ip:
+                        raw_base = str(adapter.base_url or "")
+                        parsed_base = urlparse(raw_base if "://" in raw_base else "http://" + raw_base)
+                        port = parsed_base.port or 8898
+                        new_base_url = normalize_base_url(f"{new_ip}:{port}")
+                        try:
+                            update_device_record(device_id, {"base_url": new_base_url})
+                            device = next(
+                                (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
+                                None,
+                            )
+                            if device is not None:
+                                device["base_url"] = new_base_url
+                            adapter.base_url = new_base_url
+                            result["base_url"] = new_base_url
+                            result["nas_note"] = f"已自动更新 NAS 中该设备的管理地址为 {new_base_url}"
+                        except Exception as exc:  # noqa: BLE001
+                            result["nas_note"] = f"未能自动更新 NAS 管理地址：{exc}"
+                    resume_delay = 18.0
+
             audit_record.update({
                 "status": "success",
                 "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
                 "result_summary": self._summarize_result(result),
             })
             STORE.append("audit", audit_record)
+            if paused and resume_delay > 0:
+                timer = threading.Timer(resume_delay, MONITOR.resume, args=(device_id,))
+                timer.daemon = True
+                timer.start()
+                paused = False
+            elif paused:
+                MONITOR.resume(device_id)
+                paused = False
             self._json(200, {"ok": True, "result": result})
         except UnsupportedAction as exc:
             self._audit_failure(audit_record, started, "unsupported", str(exc), 501, self)
@@ -1338,6 +1407,9 @@ class Handler(BaseHTTPRequestHandler):
             self._audit_failure(audit_record, started, "adapter_error", str(exc), 502, self)
         except Exception as exc:  # noqa: BLE001
             self._audit_failure(audit_record, started, "error", str(exc), 500, self)
+        finally:
+            if paused:
+                MONITOR.resume(device_id)
 
     @staticmethod
     def _audit_failure(record: dict, started: datetime, code: str, message: str,

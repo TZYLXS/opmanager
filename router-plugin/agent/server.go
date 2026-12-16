@@ -74,7 +74,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			"version": Version,
 		})
 		return
-	case "/api/v1/status", "/api/v1/backup", "/api/v1/action", "/api/v1/version", "/api/v1/traffic", "/api/v1/packages", "/api/v1/packages/install":
+	case "/api/v1/status", "/api/v1/backup", "/api/v1/action", "/api/v1/version", "/api/v1/traffic", "/api/v1/packages", "/api/v1/packages/install", "/api/v1/network":
 		// 以下均需鉴权
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "not_found", "error": "not found"})
@@ -105,6 +105,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.handlePackages(w, r)
 	case "/api/v1/packages/install":
 		s.handlePackageInstall(w, r)
+	case "/api/v1/network":
+		s.handleNetwork(w, r)
 	case "/api/v1/backup":
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "code": "method_not_allowed", "error": "只支持 GET"})

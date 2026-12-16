@@ -13,6 +13,7 @@ const state = {
   packages: [],
   packageManager: "",
   reports: [],
+  network: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -719,6 +720,268 @@ function renderWifi() {
     </div>`).join("");
 }
 
+const WAN_MODE_LABELS = {
+  pppoe: "PPPoE 拨号",
+  dhcp: "DHCP 动态获取",
+  ap: "AP（关闭 WAN 协议）",
+  static: "Static IP 静态地址",
+};
+
+function updateWanModeFields() {
+  const modeSel = $("wanMode");
+  if (!modeSel) return;
+  const mode = modeSel.value || "dhcp";
+  $("wanPppoeFields").classList.toggle("hidden", mode !== "pppoe");
+  $("wanStaticFields").classList.toggle("hidden", mode !== "static");
+  $("wanApHint").classList.toggle("hidden", mode !== "ap");
+}
+
+function renderNetworkSummary(payload) {
+  const box = $("networkCurrent");
+  if (!box || !payload) return;
+  const wan = payload.wan || {};
+  const lan = payload.lan || {};
+  const dns = payload.dns || {};
+  const runtime = (data() && data().wan) || {};
+  const modeLabel = WAN_MODE_LABELS[wan.mode] || wan.proto || "-";
+  let runtimeLabel = "暂无运行数据";
+  if (runtime.status) {
+    runtimeLabel = String(runtime.status);
+    if (runtime.internet === true) runtimeLabel += " · 互联网正常";
+    else if (runtime.internet === false) runtimeLabel += " · 互联网异常";
+  }
+  let dhcpRange = "未配置 DHCP";
+  if (lan.dhcp_available) {
+    dhcpRange = lan.dhcp_enabled
+      ? `${lan.dhcp_start_ip || "-"} - ${lan.dhcp_end_ip || "-"}`
+      : "已关闭";
+  }
+  const dnsList = Array.isArray(dns.servers) ? dns.servers : [];
+  const dnsText = dnsList.length ? dnsList.join(", ") : "使用 WAN 自动 DNS";
+  box.innerHTML = `
+    <div class="network-summary">
+      <div class="network-item">
+        <span class="label">WAN 模式</span>
+        <strong>${escapeHtml(modeLabel)}</strong>
+        <span class="sub">proto ${escapeHtml(wan.proto || "-")} · 接口 ${escapeHtml(wan.ifname || "-")}</span>
+      </div>
+      <div class="network-item">
+        <span class="label">WAN 运行状态</span>
+        <strong>${escapeHtml(runtimeLabel)}</strong>
+        <span class="sub">IP ${escapeHtml(runtime.ip || "-")} · 网关 ${escapeHtml(runtime.gateway || "-")}</span>
+      </div>
+      <div class="network-item">
+        <span class="label">LAN 地址</span>
+        <strong>${escapeHtml(lan.ipaddr || "-")}</strong>
+        <span class="sub">子网掩码 ${escapeHtml(lan.netmask || "-")}</span>
+      </div>
+      <div class="network-item">
+        <span class="label">DHCP 网段</span>
+        <strong>${escapeHtml(dhcpRange)}</strong>
+        <span class="sub">租期 ${escapeHtml(lan.leasetime || "-")}</span>
+      </div>
+      <div class="network-item">
+        <span class="label">LAN DNS</span>
+        <strong>${escapeHtml(dnsText)}</strong>
+        <span class="sub">${lan.dhcp_enabled ? "由 dnsmasq 下发给局域网终端" : "DHCP 已关闭，仅路由器自身使用"}</span>
+      </div>
+    </div>`;
+}
+
+function populateNetworkForm(payload) {
+  const wanForm = $("wanForm");
+  const lanForm = $("lanForm");
+  if (!wanForm || !lanForm || !payload) return;
+  const wan = payload.wan || {};
+  const lan = payload.lan || {};
+  const dns = payload.dns || {};
+  const modes = ["pppoe", "dhcp", "ap", "static"];
+  $("wanMode").value = modes.includes(wan.mode) ? wan.mode : "dhcp";
+  $("wanUsername").value = wan.username || "";
+  $("wanPassword").value = "";
+  $("wanPassword").placeholder = wan.has_password ? "已保存，留空不修改" : "请输入 PPPoE 密码";
+  $("wanPasswordHint").classList.toggle("hidden", !wan.has_password);
+  $("wanIp").value = wan.ipaddr || "";
+  $("wanNetmask").value = wan.netmask || "";
+  $("wanGateway").value = wan.gateway || "";
+  $("wanDns").value = Array.isArray(wan.dns) ? wan.dns.join(", ") : "";
+  updateWanModeFields();
+
+  $("lanIp").value = lan.ipaddr || "";
+  $("lanNetmask").value = lan.netmask || "";
+  $("lanDhcpEnabled").value = lan.dhcp_enabled ? "true" : "false";
+  $("lanDhcpStart").value = lan.dhcp_start_ip || "";
+  $("lanDhcpEnd").value = lan.dhcp_end_ip || "";
+  $("lanLeaseTime").value = lan.leasetime || "";
+  $("lanDnsServers").value = Array.isArray(dns.servers) ? dns.servers.join(", ") : "";
+  $("wanStatus").textContent = "";
+  $("lanStatus").textContent = "";
+  wanForm.dataset.deviceId = payload.deviceId || state.deviceId || "";
+  lanForm.dataset.deviceId = payload.deviceId || state.deviceId || "";
+}
+
+async function loadNetwork() {
+  const status = $("networkLoadStatus");
+  if (isAllMode() || !state.deviceId) {
+    state.network = null;
+    if (status) status.textContent = "请先选择具体路由器";
+    if ($("networkCurrent")) {
+      $("networkCurrent").innerHTML = `<div class="empty">总览模式下请先在顶部下拉菜单选择一台具体路由器</div>`;
+    }
+    return;
+  }
+  const deviceId = state.deviceId;
+  if (status) status.textContent = "读取配置中...";
+  try {
+    const payload = await api(`/api/network?device_id=${encodeURIComponent(deviceId)}`);
+    if (state.deviceId !== deviceId) return;
+    payload.deviceId = deviceId;
+    state.network = payload;
+    renderNetworkSummary(payload);
+    populateNetworkForm(payload);
+    if (status) status.textContent = `已读取 · ${new Date().toLocaleTimeString()}`;
+  } catch (err) {
+    if (state.deviceId !== deviceId) return;
+    state.network = null;
+    if (status) status.textContent = `读取失败：${err.message}`;
+    $("networkCurrent").innerHTML = `<div class="empty">${escapeHtml(err.message)}</div>`;
+    showAlert(`读取 WAN/LAN 配置失败：${err.message}`);
+  }
+}
+
+async function saveWanSettings(event) {
+  event.preventDefault();
+  const btn = $("wanSaveBtn");
+  const status = $("wanStatus");
+  if (isAllMode() || !state.deviceId) {
+    showAlert("请先在顶部下拉菜单选择一台具体路由器");
+    return;
+  }
+  const mode = $("wanMode").value;
+  const params = { mode };
+  if (mode === "pppoe") {
+    const username = $("wanUsername").value.trim();
+    const password = $("wanPassword").value;
+    if (!username) {
+      status.textContent = "请填写 PPPoE 账号";
+      showAlert("请填写 PPPoE 账号");
+      return;
+    }
+    params.username = username;
+    if (password) params.password = password;
+  } else if (mode === "static") {
+    params.ipaddr = $("wanIp").value.trim();
+    params.netmask = $("wanNetmask").value.trim();
+    params.gateway = $("wanGateway").value.trim();
+    params.dns_servers = $("wanDns").value.trim();
+    if (!params.ipaddr || !params.netmask || !params.gateway) {
+      status.textContent = "请填写 WAN IP、子网掩码和默认网关";
+      showAlert("请填写 WAN IP、子网掩码和默认网关");
+      return;
+    }
+  }
+  const modeLabel = WAN_MODE_LABELS[mode] || mode;
+  const confirmText = `确认保存 WAN 设置（${modeLabel}）并重载网络？WAN 连接会短暂中断。`;
+  if (!window.confirm(confirmText)) return;
+  btn.disabled = true;
+  status.textContent = "保存中...";
+  try {
+    const payload = await api("/api/actions", {
+      method: "POST",
+      body: JSON.stringify({ device_id: state.deviceId, action: "set_wan", params, confirm: true }),
+    });
+    const res = payload.result || {};
+    await Promise.allSettled([loadAudit(), loadState(), loadDevices()]);
+    await loadNetwork();
+    const unchanged = res.changed === false;
+    status.textContent = unchanged ? "配置未变化" : `已保存：${modeLabel}`;
+    showAlert(unchanged ? "WAN 配置未变化" : `WAN 设置已保存（${modeLabel}）`, true);
+  } catch (err) {
+    status.textContent = `保存失败：${err.message}`;
+    showAlert(`保存 WAN 设置失败：${err.message}`);
+    try { await loadAudit(); } catch { /* ignore */ }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveLanSettings(event) {
+  event.preventDefault();
+  const btn = $("lanSaveBtn");
+  const status = $("lanStatus");
+  if (isAllMode() || !state.deviceId) {
+    showAlert("请先在顶部下拉菜单选择一台具体路由器");
+    return;
+  }
+  const ipaddr = $("lanIp").value.trim();
+  const netmask = $("lanNetmask").value.trim();
+  if (!ipaddr || !netmask) {
+    status.textContent = "请填写 LAN 地址和子网掩码";
+    showAlert("请填写 LAN 地址和子网掩码");
+    return;
+  }
+  const params = {
+    ipaddr,
+    netmask,
+    dhcp_enabled: $("lanDhcpEnabled").value === "true",
+    leasetime: $("lanLeaseTime").value.trim(),
+    dns_servers: $("lanDnsServers").value.trim(),
+  };
+  const dhcpStart = $("lanDhcpStart").value.trim();
+  const dhcpEnd = $("lanDhcpEnd").value.trim();
+  if (dhcpStart || dhcpEnd) {
+    if (!dhcpStart || !dhcpEnd) {
+      status.textContent = "请同时填写 DHCP 起始 IP 和结束 IP";
+      showAlert("请同时填写 DHCP 起始 IP 和结束 IP");
+      return;
+    }
+    params.dhcp_start = dhcpStart;
+    params.dhcp_end = dhcpEnd;
+  }
+  const old = (state.network && state.network.lan) || {};
+  const ipChanged = String(old.ipaddr || "") !== ipaddr || String(old.netmask || "") !== netmask;
+  const confirmText = ipChanged
+    ? "确认修改 LAN 地址/子网掩码？路由器会重载网络，当前管理连接可能短暂中断，NAS 会自动把该设备管理地址更新为新 IP。"
+    : "确认保存 LAN / DHCP / DNS 设置并重载 dnsmasq？";
+  if (!window.confirm(confirmText)) return;
+  btn.disabled = true;
+  status.textContent = "保存中...";
+  try {
+    const payload = await api("/api/actions", {
+      method: "POST",
+      body: JSON.stringify({ device_id: state.deviceId, action: "set_lan", params, confirm: true }),
+    });
+    const res = payload.result || {};
+    await Promise.allSettled([loadAudit(), loadDevices()]);
+    if (res.lan_ip_changed) {
+      status.textContent = "已保存，等待路由器重载网络...";
+      showAlert(res.message || "LAN 配置已保存，管理地址将在网络重载后更新", true);
+      setTimeout(async () => {
+        try {
+          await loadDevices();
+          await loadState();
+          if (state.tab === "network") await loadNetwork();
+          if ($("lanStatus")) $("lanStatus").textContent = "LAN 配置已生效";
+        } catch (err) {
+          if ($("lanStatus")) $("lanStatus").textContent = `已保存，重连检查失败：${err.message}`;
+        }
+      }, 8000);
+    } else {
+      await loadState();
+      await loadNetwork();
+      const unchanged = res.changed === false;
+      status.textContent = unchanged ? "配置未变化" : "已保存";
+      showAlert(unchanged ? "LAN 配置未变化" : "LAN / DHCP / DNS 设置已保存", true);
+    }
+  } catch (err) {
+    status.textContent = `保存失败：${err.message}`;
+    showAlert(`保存 LAN 设置失败：${err.message}`);
+    try { await loadAudit(); } catch { /* ignore */ }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function loadEvents() {
   const payload = await api("/api/events?limit=100");
   const events = payload.events || [];
@@ -777,6 +1040,9 @@ function renderAll() {
   renderPorts();
   renderClients();
   renderWifi();
+  if (state.tab === "network" && state.network && state.network.deviceId === state.deviceId) {
+    renderNetworkSummary(state.network);
+  }
 }
 
 async function pollNow(silent = false) {
@@ -863,6 +1129,9 @@ function switchTab(tab) {
   }
   if (tab === "clients") {
     loadReports().catch((e) => showAlert(e.message));
+  }
+  if (tab === "network") {
+    loadNetwork().catch((e) => showAlert(e.message));
   }
 }
 
@@ -1437,6 +1706,7 @@ async function switchToDevice(deviceId) {
   populateAccessForm(true);
   renderAccessInfo();
   if (state.tab === "apps") loadPackages().catch(() => {});
+  if (state.tab === "network") loadNetwork().catch(() => {});
 }
 
 function startAutoRefresh() {
@@ -1528,6 +1798,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (raw.enabled !== "") params.enabled = raw.enabled === "true";
     runAction("set_wifi", params, "确认保存 Wi-Fi 配置并重载无线？");
   });
+  $("wanMode").addEventListener("change", updateWanModeFields);
+  $("wanForm").addEventListener("submit", saveWanSettings);
+  $("lanForm").addEventListener("submit", saveLanSettings);
   $("wolForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const mac = String(new FormData(e.target).get("mac") || "").trim();

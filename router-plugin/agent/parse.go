@@ -815,6 +815,48 @@ type uciShowConfig struct {
 	Secs  map[string]*uciShowSection
 }
 
+// splitUCIShowValues 解析 `uci show` 右侧的值：既支持单个字符串，也支持 list 的
+// 'value1' 'value2' 形式，返回去引号后的多个值。
+func splitUCIShowValues(rhs string) []string {
+	vals := make([]string, 0, 1)
+	var cur strings.Builder
+	var quote byte
+	started := false
+	for i := 0; i < len(rhs); i++ {
+		c := rhs[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+				started = true
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+			started = true
+		case ' ', '\t':
+			if started || cur.Len() > 0 {
+				vals = append(vals, cur.String())
+				cur.Reset()
+				started = false
+			}
+		default:
+			cur.WriteByte(c)
+			started = true
+		}
+	}
+	if started || cur.Len() > 0 {
+		vals = append(vals, cur.String())
+	}
+	if len(vals) == 0 {
+		return []string{""}
+	}
+	return vals
+}
+
 func parseUCIShow(data string) *uciShowConfig {
 	res := &uciShowConfig{Secs: map[string]*uciShowSection{}}
 	for _, line := range strings.Split(data, "\n") {
@@ -828,9 +870,8 @@ func parseUCIShow(data string) *uciShowConfig {
 		}
 		lhs = strings.TrimSpace(lhs)
 		rhs = strings.TrimSpace(rhs)
-		if len(rhs) >= 2 && ((rhs[0] == '\'' && rhs[len(rhs)-1] == '\'') || (rhs[0] == '"' && rhs[len(rhs)-1] == '"')) {
-			rhs = rhs[1 : len(rhs)-1]
-		}
+		vals := splitUCIShowValues(rhs)
+		val := strings.Join(vals, " ")
 		parts := strings.Split(lhs, ".")
 		if len(parts) < 2 {
 			continue
@@ -843,9 +884,9 @@ func parseUCIShow(data string) *uciShowConfig {
 			res.Order = append(res.Order, sec)
 		}
 		if len(parts) == 2 {
-			s.Type = rhs
+			s.Type = val
 		} else if len(parts) >= 3 {
-			s.Opts[parts[2]] = rhs
+			s.Opts[parts[2]] = val
 		}
 	}
 	return res

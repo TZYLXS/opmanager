@@ -167,6 +167,8 @@ class OpenWrtAdapter(RouterAdapter):
             timeout = max(timeout or 0, 36.0)
         if action in {"bind_client", "unbind_client"}:
             timeout = max(timeout or 0, 40.0)
+        if action in {"set_wan", "set_lan"}:
+            timeout = max(timeout or 0, 45.0)
         obj = self._json("POST", "/api/v1/action", payload=payload, timeout=timeout)
         result = obj.get("result")
         if not isinstance(result, dict):
@@ -236,11 +238,51 @@ class OpenWrtAdapter(RouterAdapter):
             if not mac:
                 raise AdapterError("解绑操作缺少 MAC")
             return self._action("unbind_client", {"mac": mac}, confirm=True)
+        if action == "set_wan":
+            return self.set_wan(params)
+        if action == "set_lan":
+            return self.set_lan(params)
         if action == "mesh_pair":
             raise UnsupportedAction("QWRT / OpenWRT 路由器不支持 Mesh 配对操作")
         raise UnsupportedAction(f"未知操作: {action}")
 
-    # ---------- 流量 / 应用包 ----------
+    def set_wan(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = params or {}
+        mode = str(params.get("mode") or "").strip().lower()
+        if not mode:
+            raise AdapterError("缺少 WAN 模式（pppoe / dhcp / ap / static）")
+        clean: dict[str, Any] = {"mode": mode}
+        for key in ("username", "password", "ipaddr", "netmask", "gateway"):
+            if key in params and params.get(key) is not None:
+                clean[key] = str(params.get(key))
+        if "dns_servers" in params:
+            value = params.get("dns_servers")
+            clean["dns_servers"] = list(value) if isinstance(value, (list, tuple)) else str(value or "")
+        return self._action("set_wan", clean, confirm=True)
+
+    def set_lan(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = params or {}
+        clean: dict[str, Any] = {}
+        for key in ("ipaddr", "netmask", "leasetime", "dhcp_start", "dhcp_end"):
+            if key in params and params.get(key) is not None and str(params.get(key)).strip() != "":
+                clean[key] = str(params.get(key)).strip()
+        if "dhcp_enabled" in params and params.get("dhcp_enabled") is not None:
+            value = params.get("dhcp_enabled")
+            if isinstance(value, str):
+                clean["dhcp_enabled"] = value.strip().lower() in {"1", "true", "on", "yes", "开启"}
+            else:
+                clean["dhcp_enabled"] = bool(value)
+        if "dns_servers" in params:
+            value = params.get("dns_servers")
+            clean["dns_servers"] = list(value) if isinstance(value, (list, tuple)) else str(value or "")
+        if not clean:
+            raise AdapterError("没有需要修改的 LAN 参数")
+        return self._action("set_lan", clean, confirm=True)
+
+    # ---------- 流量 / 应用包 / 网络配置 ----------
+    def get_network(self) -> dict[str, Any]:
+        return self._json("GET", "/api/v1/network", timeout=max(10.0, self.timeout))
+
     def get_traffic(self) -> dict[str, Any]:
         return self._json("GET", "/api/v1/traffic", timeout=max(10.0, self.timeout))
 

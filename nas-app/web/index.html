@@ -28,6 +28,7 @@
     <button class="tab active" data-tab="overview">总览</button>
     <button class="tab" data-tab="ports">网口与流量</button>
     <button class="tab" data-tab="wifi">Wi-Fi 与操作</button>
+    <button class="tab" data-tab="network">WAN/LAN设置</button>
     <button class="tab" data-tab="apps">应用管理</button>
     <button class="tab" data-tab="clients">终端</button>
     <button class="tab" data-tab="events">事件</button>
@@ -170,6 +171,111 @@
             <button type="submit" class="btn">发送 WoL 魔包</button>
           </form>
           <p class="muted">WoL 魔包由路由器在 LAN 广播域发出；重载 Wi-Fi 会让无线客户端短暂断开。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" data-view="network">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>当前网络配置</h2>
+          <span id="networkLoadStatus" class="muted"></span>
+        </div>
+        <div id="networkCurrent" class="network-current">
+          <div class="empty">请选择一台具体路由器查看 WAN / LAN 配置</div>
+        </div>
+        <p class="muted">读取路由器 /etc/config/network 与 /etc/config/dhcp 的当前配置；WAN 运行状态同步顶部采集数据。</p>
+      </div>
+      <div class="panel-grid two">
+        <div class="panel">
+          <div class="panel-head"><h2>WAN / 上联设置</h2></div>
+          <form id="wanForm" class="form-stack" autocomplete="off">
+            <div class="form-row">
+              <label>WAN 模式
+                <select id="wanMode" name="mode">
+                  <option value="pppoe">PPPoE 拨号</option>
+                  <option value="dhcp">DHCP 动态获取</option>
+                  <option value="ap">AP（关闭 WAN 协议）</option>
+                  <option value="static">Static IP 静态地址</option>
+                </select>
+              </label>
+            </div>
+            <div id="wanPppoeFields" class="form-stack hidden">
+              <div class="form-row">
+                <label>PPPoE 账号
+                  <input id="wanUsername" name="username" maxlength="128" placeholder="宽带账号">
+                </label>
+                <label>PPPoE 密码
+                  <input id="wanPassword" name="password" type="password" maxlength="128" autocomplete="new-password" placeholder="留空则保留已保存密码">
+                </label>
+              </div>
+              <p id="wanPasswordHint" class="field-hint hidden">路由器已保存 PPPoE 密码，留空表示不修改。</p>
+            </div>
+            <div id="wanStaticFields" class="form-stack hidden">
+              <div class="form-row">
+                <label>WAN IP
+                  <input id="wanIp" name="ipaddr" maxlength="15" placeholder="192.168.10.2">
+                </label>
+                <label>子网掩码
+                  <input id="wanNetmask" name="netmask" maxlength="15" placeholder="255.255.255.0">
+                </label>
+              </div>
+              <div class="form-row">
+                <label>默认网关
+                  <input id="wanGateway" name="gateway" maxlength="15" placeholder="192.168.10.1">
+                </label>
+                <label>WAN DNS（可选，逗号或空格分隔）
+                  <input id="wanDns" name="dns_servers" placeholder="223.5.5.5, 119.29.29.29">
+                </label>
+              </div>
+            </div>
+            <div id="wanApHint" class="network-hint hidden">AP 模式会关闭 WAN 口上网协议（proto=none），设备作为无线 AP 使用；如需由上级路由分配地址，请在 LAN 设置中关闭 DHCP 并设置同网段 LAN 地址。</div>
+            <div class="form-row">
+              <button type="submit" id="wanSaveBtn" class="btn primary">保存 WAN 设置</button>
+              <span id="wanStatus" class="muted"></span>
+            </div>
+            <p class="field-hint">PPPoE 密码不会回显到页面；切换模式会写入 UCI 并重载 network 服务，WAN 连接会短暂中断。</p>
+          </form>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>LAN / DHCP / DNS 设置</h2></div>
+          <form id="lanForm" class="form-stack" autocomplete="off">
+            <div class="form-row">
+              <label>LAN 地址
+                <input id="lanIp" name="ipaddr" maxlength="15" placeholder="192.168.1.1">
+              </label>
+              <label>子网掩码
+                <input id="lanNetmask" name="netmask" maxlength="15" placeholder="255.255.255.0">
+              </label>
+            </div>
+            <div class="form-row">
+              <label>DHCP 服务
+                <select id="lanDhcpEnabled" name="dhcp_enabled">
+                  <option value="true">开启</option>
+                  <option value="false">关闭</option>
+                </select>
+              </label>
+              <label>DHCP 起始 IP
+                <input id="lanDhcpStart" name="dhcp_start" maxlength="15" placeholder="192.168.1.100">
+              </label>
+              <label>DHCP 结束 IP
+                <input id="lanDhcpEnd" name="dhcp_end" maxlength="15" placeholder="192.168.1.249">
+              </label>
+            </div>
+            <div class="form-row">
+              <label>DHCP 租期（可选）
+                <input id="lanLeaseTime" name="leasetime" maxlength="16" placeholder="12h / 1d">
+              </label>
+              <label>LAN DNS 服务器（逗号或空格分隔，留空使用 WAN 自动 DNS）
+                <input id="lanDnsServers" name="dns_servers" placeholder="223.5.5.5, 119.29.29.29">
+              </label>
+            </div>
+            <div class="form-row">
+              <button type="submit" id="lanSaveBtn" class="btn primary">保存 LAN 设置</button>
+              <span id="lanStatus" class="muted"></span>
+            </div>
+            <p class="field-hint">修改 LAN 地址或掩码会重载网络，管理连接可能短暂中断；NAS 会自动把该设备管理地址更新为新 IP。DHCP 网段需位于 LAN 子网内且不能包含 LAN 地址。</p>
+          </form>
         </div>
       </div>
     </section>

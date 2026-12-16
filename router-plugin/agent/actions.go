@@ -44,6 +44,10 @@ func executeAction(cfg *Config, req ActionRequest) (map[string]any, error) {
 		return actionBindClient(req, false)
 	case "unbind_client":
 		return actionBindClient(req, true)
+	case "set_wan":
+		return actionSetWAN(req)
+	case "set_lan":
+		return actionSetLAN(req)
 	default:
 		return nil, httpErr(400, "unsupported_action", fmt.Sprintf("不支持的 action: %s", req.Action))
 	}

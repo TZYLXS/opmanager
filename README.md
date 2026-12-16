@@ -1,11 +1,11 @@
 # QWRT管理器（opmanager）
 
-面向刷了 QWRT/OpenWrt 的路由器与飞牛 fnOS NAS 的本地管理套件：路由器端安装轻量插件（Go Agent + LuCI 页面），NAS 端安装「QWRT管理器」应用（端口 8891），实时采集并展示路由器状态，支持多路由器管理、重启、修改 Wi-Fi（信道/加密方式）、Wi-Fi 重载、终端 MAC 绑定静态 IP、每周流量报告（扫码查看）、应用列表与批量下发安装包、WoL 唤醒、配置备份，以及按更新源仓库一键通过 SSH 给 QWRT/OpenWRT 安装或更新路由器插件。
+面向刷了 QWRT/OpenWrt 的路由器与飞牛 fnOS NAS 的本地管理套件：路由器端安装轻量插件（Go Agent + LuCI 页面），NAS 端安装「QWRT管理器」应用（端口 8891），实时采集并展示路由器状态，支持多路由器管理、重启、WAN/LAN 网络设置（PPPoE/DHCP/AP/Static IP、LAN 地址、DHCP 网段、DNS）、修改 Wi-Fi（信道/加密方式）、Wi-Fi 重载、终端 MAC 绑定静态 IP、每周流量报告（扫码查看）、应用列表与批量下发安装包、WoL 唤醒、配置备份，以及按更新源仓库一键通过 SSH 给 QWRT/OpenWRT 安装或更新路由器插件。
 
 已在以下环境实测通过：
 
 - 路由器：360T7（Qihoo 360T7 / MediaTek MT7981 / 2 核 Cortex-A53），QWRT R25.9.18（OpenWrt 24.10.2，kernel 6.6.106，aarch64）
-- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.2，端口 8891
+- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.3，端口 8891
 
 ## 组成
 
@@ -13,9 +13,9 @@
 | --- | --- | --- |
 | 路由器插件源码 | `router-plugin/agent` | Go 编写的 `openwrt-manager-agent`，监听 `0.0.0.0:8898` |
 | 路由器 LuCI 页面 | `router-plugin/openwrt` | 旧版 Lua LuCI 控制器/CBI/视图，菜单「服务 -> QWRT管理器」 |
-| 路由器安装包 | `dist/openwrt-manager-agent_1.1.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
+| 路由器安装包 | `dist/openwrt-manager-agent_1.2.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
 | NAS 应用源码 | `nas-app/` | Python 标准库后端 + 原生前端，无第三方依赖（一键安装使用 NAS 自带的 sshpass + ssh） |
-| NAS 安装包 | `dist/opmanager_1.2.0_x86_64.fpk` | 已签名 fnOS FPK（内含 1.1.0 arm64/armv7 插件包；清单版本 1.2.0 为 fnpack x.y.z 格式要求，应用内显示 1.2） |
+| NAS 安装包 | `dist/opmanager_1.3.0_x86_64.fpk` | 已签名 fnOS FPK（内含 1.2.0 arm64/armv7 插件包；清单版本 1.3.0 为 fnpack x.y.z 格式要求，应用内显示 1.3） |
 | 跨网段中继 | `scripts/tcp_relay.py` | 仅在 NAS 无法直达路由器 LAN 时临时使用 |
 
 ## 已展示指标
@@ -29,13 +29,16 @@
 - 流量恢复：NAS 离线或重启后自动读取路由器临时文件，并按插件时间同步与刷新统计
 - 每周流量报告：按自然周汇总每个终端的上下行流量与在线时长，生成独立 HTML 报告，页面展示二维码可扫码查看，报告保存 48 小时后自动清理
 - 自适应界面：宽屏 3 列卡片/双栏面板，窄窗口自动降为 2 列或单列，表格在面板内横向滚动，不出现页面变形
-- 菜单拆分：总览 / 网口与流量 / Wi-Fi 与操作 / 应用管理 / 终端 / 事件 / 审计 / 备份 / 接入 共 9 个独立菜单
+- 菜单拆分：总览 / 网口与流量 / Wi-Fi 与操作 / WAN/LAN设置 / 应用管理 / 终端 / 事件 / 审计 / 备份 / 接入 共 10 个独立菜单
+- WAN/LAN 设置：读取路由器 `/etc/config/network` 与 `/etc/config/dhcp` 当前配置，可切换 WAN 模式（PPPoE 账号/密码、DHCP、AP 关闭 WAN 协议、Static IP 地址/掩码/网关/DNS）、修改 LAN 地址与子网掩码、DHCP 服务开关与起止 IP 网段/租期、LAN DNS 服务器；保存需确认并记录审计，修改 LAN 地址后 NAS 自动更新该设备管理地址并在网络重载期间暂停巡检
 - 应用管理：读取路由器已安装应用列表（opkg/apk），选择 .ipk / .apk / .opk 安装包后可全选或单选路由器批量下发安装
 - 事件与审计：后台定时轮询（默认 5 秒）、终端上下线/WAN 断开等事件、写操作/接入配置保存/插件安装/应用下发审计（参数脱敏）、配置备份记录
 
 ## 操作能力
 
 - 重启路由器（需确认）
+- WAN 设置：`set_wan` 动作，支持 `mode=pppoe`（username/password，密码留空保留已保存值）、`dhcp`、`ap`（proto=none）、`static`（ipaddr/netmask/gateway/dns_servers）；写入 UCI 后重载 network
+- LAN 设置：`set_lan` 动作，支持 ipaddr/netmask、dhcp_enabled、dhcp_start/dhcp_end（自动换算为 dnsmasq start/limit）、leasetime、dns_servers（写入 dnsmasq 自定义上游 DNS，留空清除）；修改 LAN 地址会延迟重载网络并自动更新 NAS 管理地址
 - 修改 Wi-Fi：band / ssid / channel / encryption / enabled / key（需确认）；信道为按 2.4G / 5G 频段分列的下拉菜单，加密方式与信道并排可选（无加密（开放）/ WPA2-PSK / WPA2/WPA3 混合 / WPA3-SAE / WPA/WPA2 混合 / WPA-PSK）
 - Wi-Fi 重载（需确认）
 - 终端 MAC 绑 IP：终端列表提供绑定/解绑按钮，同步写入路由器静态 DHCP（`config host`）并重载 dnsmasq
@@ -51,7 +54,7 @@
 路由器为 aarch64 时：
 
 ```sh
-opkg install openwrt-manager-agent_1.1.0_arm64.ipk
+opkg install openwrt-manager-agent_1.2.0_arm64.ipk
 /etc/init.d/openwrt_manager enable
 /etc/init.d/openwrt_manager start
 ```
@@ -69,7 +72,7 @@ LuCI 页面可查看运行状态、监听地址、令牌、最近操作与日志
 
 ## NAS 端安装与配置
 
-1. 在 fnOS 应用中心安装 `opmanager_1.2.0_x86_64.fpk`。
+1. 在 fnOS 应用中心安装 `opmanager_1.3.0_x86_64.fpk`。
 2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写路由器 IP 与连接密钥（路由器 root 登录密码），点击「添加新设备」或「保存」；「批量测试」可验证已配置设备与表单 IP 是否可达、Token 是否有效。
 3. 在「接入」菜单点击「一键更新选中设备」即可按更新源仓库的最新 Release 通过 SSH 安装或更新路由器插件（需路由器开启 SSH，NAS 可访问 22 端口）；也可单独保存接入配置后使用单台安装接口。插件包默认内置在 NAS 应用中，更新源可在同页配置。
 4. 也可手工编辑数据目录 `/vol2/@appdata/opmanager/config.json`，设备项示例：
@@ -120,7 +123,8 @@ python scripts/tcp_relay.py 0.0.0.0 18898 192.168.1.1 8898
 - `GET /api/devices`：设备列表与在线状态
 - `GET /api/state?device_id=...`：最新完整状态
 - `POST /api/poll`：立即轮询
-- `POST /api/actions`：执行动作，body `{device_id, action, params, confirm}`
+- `GET /api/network?device_id=...`：读取路由器 WAN/LAN/DHCP/DNS 配置
+- `POST /api/actions`：执行动作，body `{device_id, action, params, confirm}`（含新增 `set_wan` / `set_lan`）
 - `GET /api/backups`：备份列表
 - `GET /api/events`：事件列表
 - `GET /api/audit`：审计记录
@@ -143,9 +147,10 @@ python scripts/tcp_relay.py 0.0.0.0 18898 192.168.1.1 8898
 - `GET /api/v1/traffic`：流量统计文件与累计流量数据
 - `GET /api/v1/backup`：配置备份 tar.gz
 - `GET /api/v1/version`：版本信息
+- `GET /api/v1/network`：读取 WAN/LAN/DHCP/DNS 配置
 - `GET /api/v1/packages`：已安装软件包列表
 - `POST /api/v1/packages/install`：上传并安装 `.ipk` / `.apk` / `.opk`（原始二进制 body，文件名放在 `X-Package-Filename` 请求头）
-- `POST /api/v1/action`：动作，body `{action, params, confirm, dry_run}`；action 取值 `reboot` / `wifi_reload` / `set_wifi` / `wol` / `bind_client` / `unbind_client`
+- `POST /api/v1/action`：动作，body `{action, params, confirm, dry_run}`；action 取值 `reboot` / `wifi_reload` / `set_wifi` / `wol` / `bind_client` / `unbind_client` / `set_wan` / `set_lan`
 
 ## 安全说明
 
