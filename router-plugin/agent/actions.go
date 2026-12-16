@@ -40,6 +40,10 @@ func executeAction(cfg *Config, req ActionRequest) (map[string]any, error) {
 		return actionSetWifi(req)
 	case "wol":
 		return actionWol(req)
+	case "bind_client":
+		return actionBindClient(req, false)
+	case "unbind_client":
+		return actionBindClient(req, true)
 	default:
 		return nil, httpErr(400, "unsupported_action", fmt.Sprintf("不支持的 action: %s", req.Action))
 	}
@@ -98,6 +102,7 @@ type uciChange struct {
 	Option  string
 	Value   string
 	Secret  bool
+	Delete  bool
 }
 
 func actionSetWifi(req ActionRequest) (map[string]any, error) {
@@ -173,6 +178,23 @@ func actionSetWifi(req ActionRequest) (map[string]any, error) {
 		}
 		changes = append(changes, uciChange{Section: radio, Option: "disabled", Value: disabled})
 	}
+	encVal := ""
+	encExplicit := false
+	if _, has := req.Params["encryption"]; has {
+		rawEnc := strings.ToLower(strings.TrimSpace(paramString(req.Params, "encryption")))
+		if rawEnc != "" && rawEnc != "unchanged" {
+			normalized, ok := normalizeWifiEncryption(rawEnc)
+			if !ok {
+				return nil, httpErr(400, "invalid_encryption", "不支持的加密方式（可选：none / psk / psk2 / psk-mixed / sae / sae-mixed）")
+			}
+			encVal = normalized
+			encExplicit = true
+			changes = append(changes, uciChange{Section: iface, Option: "encryption", Value: encVal})
+			if encVal == "none" {
+				changes = append(changes, uciChange{Section: iface, Option: "key", Delete: true, Secret: true})
+			}
+		}
+	}
 	if _, has := req.Params["key"]; has {
 		key := paramString(req.Params, "key")
 		if key != "" {
@@ -184,16 +206,36 @@ func actionSetWifi(req ActionRequest) (map[string]any, error) {
 					return nil, httpErr(400, "invalid_key", "Wi-Fi 密码只能包含可打印 ASCII 字符")
 				}
 			}
-			changes = append(changes, uciChange{Section: iface, Option: "encryption", Value: "psk2"})
+			if !encExplicit {
+				changes = append(changes, uciChange{Section: iface, Option: "encryption", Value: "psk2"})
+			}
 			changes = append(changes, uciChange{Section: iface, Option: "key", Value: key, Secret: true})
 		}
 	}
+	if encExplicit && encVal != "none" {
+		hasNewKey := strings.TrimSpace(paramString(req.Params, "key")) != ""
+		existingKey := ""
+		if sec := cfgShow.Secs[iface]; sec != nil {
+			existingKey = strings.TrimSpace(sec.Opts["key"])
+		}
+		if !hasNewKey && existingKey == "" {
+			return nil, httpErr(400, "invalid_key", "切换为加密网络需要填写密码（8-63 位）")
+		}
+	}
 	if len(changes) == 0 {
-		return nil, httpErr(400, "no_changes", "没有需要修改的参数（支持 ssid / channel / enabled / key）")
+		return nil, httpErr(400, "no_changes", "没有需要修改的参数（支持 ssid / channel / enabled / encryption / key）")
 	}
 
 	publicChanges := make([]map[string]any, 0, len(changes))
 	for _, ch := range changes {
+		if ch.Delete {
+			publicChanges = append(publicChanges, map[string]any{
+				"section": ch.Section,
+				"option":  ch.Option,
+				"action":  "delete",
+			})
+			continue
+		}
 		v := ch.Value
 		if ch.Secret {
 			v = "******"
@@ -214,6 +256,10 @@ func actionSetWifi(req ActionRequest) (map[string]any, error) {
 	}
 
 	for _, ch := range changes {
+		if ch.Delete {
+			_, _, _ = runCommand(4*time.Second, "uci", "-q", "delete", fmt.Sprintf("wireless.%s.%s", ch.Section, ch.Option))
+			continue
+		}
 		arg := fmt.Sprintf("wireless.%s.%s=%s", ch.Section, ch.Option, ch.Value)
 		if _, errOut, err := runCommand(4*time.Second, "uci", "set", arg); err != nil {
 			return nil, httpErr(500, "uci_set_failed", fmt.Sprintf("uci set 失败: %v %s", err, truncate(errOut, 120)))
@@ -235,6 +281,148 @@ func actionSetWifi(req ActionRequest) (map[string]any, error) {
 		"took_ms":  took,
 		"output":   truncate(outReload, 200),
 	}, nil
+}
+
+func normalizeWifiEncryption(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "none", "open", "off":
+		return "none", true
+	case "psk", "psk2", "psk-mixed", "sae", "sae-mixed":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	case "wpa2":
+		return "psk2", true
+	case "wpa3":
+		return "sae", true
+	case "wpa2/wpa3", "wpa2+wpa3", "psk2+sae":
+		return "sae-mixed", true
+	default:
+		return "", false
+	}
+}
+
+func reloadDnsmasq() error {
+	if _, _, err := runCommand(8*time.Second, "/etc/init.d/dnsmasq", "reload"); err != nil {
+		if _, _, err2 := runCommand(10*time.Second, "/etc/init.d/dnsmasq", "restart"); err2 != nil {
+			return err2
+		}
+	}
+	return nil
+}
+
+func findStaticHostSections(cfgShow *uciShowConfig, mac string) []string {
+	var sections []string
+	for _, secName := range cfgShow.Order {
+		sec := cfgShow.Secs[secName]
+		if sec == nil || sec.Type != "host" {
+			continue
+		}
+		if normalizeMAC(sec.Opts["mac"]) == mac {
+			sections = append(sections, secName)
+		}
+	}
+	return sections
+}
+
+// actionBindClient 将终端 MAC 与 IP 静态绑定到路由器 /etc/config/dhcp 的 host 配置。
+func actionBindClient(req ActionRequest, unbind bool) (map[string]any, error) {
+	mac := normalizeMAC(paramString(req.Params, "mac"))
+	if mac == "" {
+		return nil, httpErr(400, "invalid_mac", "MAC 地址格式无效（例：AA:BB:CC:DD:EE:FF）")
+	}
+	out, errOut, err := runCommand(4*time.Second, "uci", "-q", "show", "dhcp")
+	if err != nil {
+		return nil, httpErr(500, "uci_failed", fmt.Sprintf("读取 DHCP 配置失败: %v %s", err, truncate(errOut, 120)))
+	}
+	cfgShow := parseUCIShow(out)
+	sections := findStaticHostSections(cfgShow, mac)
+
+	if unbind {
+		if req.DryRun {
+			return map[string]any{"dry_run": true, "unbind": true, "mac": mac, "sections": sections}, nil
+		}
+		removed := 0
+		for _, sec := range sections {
+			if _, _, err := runCommand(4*time.Second, "uci", "-q", "delete", "dhcp."+sec); err == nil {
+				removed++
+			}
+		}
+		if removed > 0 {
+			if _, errOut, err := runCommand(4*time.Second, "uci", "commit", "dhcp"); err != nil {
+				return nil, httpErr(500, "uci_commit_failed", fmt.Sprintf("uci commit dhcp 失败: %v %s", err, truncate(errOut, 120)))
+			}
+			if err := reloadDnsmasq(); err != nil {
+				return nil, httpErr(500, "dnsmasq_reload_failed", "配置已提交但重载 dnsmasq 失败: "+err.Error())
+			}
+		}
+		return map[string]any{"accepted": true, "mac": mac, "unbound": true, "removed": removed}, nil
+	}
+
+	ipRaw := strings.TrimSpace(paramString(req.Params, "ip"))
+	ip := net.ParseIP(ipRaw)
+	if ip == nil || ip.To4() == nil {
+		return nil, httpErr(400, "invalid_ip", "IP 地址格式无效（例：192.168.1.50）")
+	}
+	ipStr := ip.To4().String()
+	name := strings.TrimSpace(paramString(req.Params, "name"))
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	// 防止与其它静态绑定 IP 冲突：若存在其它 MAC 占用同一 IP，返回错误提示。
+	for _, secName := range cfgShow.Order {
+		sec := cfgShow.Secs[secName]
+		if sec == nil || sec.Type != "host" {
+			continue
+		}
+		secMac := normalizeMAC(sec.Opts["mac"])
+		if secMac != "" && secMac != mac && strings.TrimSpace(sec.Opts["ip"]) == ipStr {
+			return nil, httpErr(409, "ip_conflict", fmt.Sprintf("IP %s 已被静态绑定到 %s", ipStr, secMac))
+		}
+	}
+	if req.DryRun {
+		return map[string]any{"dry_run": true, "mac": mac, "ip": ipStr, "existing_sections": sections}, nil
+	}
+	target := ""
+	if len(sections) > 0 {
+		target = sections[0]
+	}
+	if target == "" {
+		outAdd, errOutAdd, err := runCommand(4*time.Second, "uci", "add", "dhcp", "host")
+		if err != nil {
+			return nil, httpErr(500, "uci_add_failed", fmt.Sprintf("新增静态绑定失败: %v %s", err, truncate(errOutAdd, 120)))
+		}
+		target = strings.TrimSpace(outAdd)
+		if lines := strings.Split(target, "\n"); len(lines) > 0 {
+			target = strings.TrimSpace(lines[len(lines)-1])
+		}
+		if target == "" {
+			return nil, httpErr(500, "uci_add_failed", "uci add dhcp host 未返回 section 名称")
+		}
+	}
+	set := func(option, value string) error {
+		arg := fmt.Sprintf("dhcp.%s.%s=%s", target, option, value)
+		if _, errOut, err := runCommand(4*time.Second, "uci", "set", arg); err != nil {
+			return fmt.Errorf("uci set %s 失败: %v %s", option, err, truncate(errOut, 120))
+		}
+		return nil
+	}
+	if err := set("mac", mac); err != nil {
+		return nil, httpErr(500, "uci_set_failed", err.Error())
+	}
+	if err := set("ip", ipStr); err != nil {
+		return nil, httpErr(500, "uci_set_failed", err.Error())
+	}
+	if name != "" {
+		if err := set("name", name); err != nil {
+			return nil, httpErr(500, "uci_set_failed", err.Error())
+		}
+	}
+	if _, errOut, err := runCommand(4*time.Second, "uci", "commit", "dhcp"); err != nil {
+		return nil, httpErr(500, "uci_commit_failed", fmt.Sprintf("uci commit dhcp 失败: %v %s", err, truncate(errOut, 120)))
+	}
+	if err := reloadDnsmasq(); err != nil {
+		return nil, httpErr(500, "dnsmasq_reload_failed", "配置已提交但重载 dnsmasq 失败: "+err.Error())
+	}
+	return map[string]any{"accepted": true, "mac": mac, "ip": ipStr, "name": name, "section": target, "bound": true, "reloaded": true}, nil
 }
 
 func actionWol(req ActionRequest) (map[string]any, error) {

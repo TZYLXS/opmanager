@@ -28,6 +28,7 @@
     <button class="tab active" data-tab="overview">总览</button>
     <button class="tab" data-tab="ports">网口与流量</button>
     <button class="tab" data-tab="wifi">Wi-Fi 与操作</button>
+    <button class="tab" data-tab="apps">应用管理</button>
     <button class="tab" data-tab="clients">终端</button>
     <button class="tab" data-tab="events">事件</button>
     <button class="tab" data-tab="audit">审计</button>
@@ -61,12 +62,13 @@
       <div id="detailOverview">
         <div class="panel-grid two">
           <div class="panel">
-            <div class="panel-head"><h2>设备信息</h2></div>
-            <div id="deviceInfo" class="kv"></div>
+            <div class="panel-head"><h2>WAN / 上联</h2></div>
+            <div id="wanInfo" class="kv"></div>
           </div>
           <div class="panel">
             <div class="panel-head"><h2>系统资源</h2></div>
             <div id="systemInfo" class="kv"></div>
+            <div id="portStatus" class="port-status"></div>
           </div>
         </div>
         <div class="panel-grid two">
@@ -78,8 +80,8 @@
             <div id="ppeView"></div>
           </div>
           <div class="panel">
-            <div class="panel-head"><h2>WAN / 上联</h2></div>
-            <div id="wanInfo" class="kv"></div>
+            <div class="panel-head"><h2>设备信息</h2></div>
+            <div id="deviceInfo" class="kv"></div>
           </div>
         </div>
       </div>
@@ -97,7 +99,7 @@
               <tr>
                 <th>接口</th><th>类型</th><th>链路</th><th>速率</th>
                 <th>MAC / IPv4</th><th>接收流量</th><th>发送流量</th>
-                <th>实时速率</th><th>错包</th>
+                <th>实时速率</th><th title="接收错误包 / 发送错误包（累计值）">错包(收/发)</th>
               </tr>
             </thead>
             <tbody id="portsBody"></tbody>
@@ -118,7 +120,7 @@
           <form id="wifiForm" class="form-stack">
             <div class="form-row">
               <label>频段
-                <select name="band"><option value="2.4G">2.4G</option><option value="5G">5G</option></select>
+                <select name="band" id="wifiBand"><option value="2.4G">2.4G</option><option value="5G">5G</option></select>
               </label>
               <label>状态
                 <select name="enabled">
@@ -127,8 +129,21 @@
                   <option value="false">关闭</option>
                 </select>
               </label>
+            </div>
+            <div class="form-row wifi-pair-row">
               <label>信道
-                <input name="channel" placeholder="auto / 1 / 36">
+                <select name="channel" id="wifiChannel"></select>
+              </label>
+              <label>加密方式
+                <select name="encryption" id="wifiEncryption">
+                  <option value="">不修改</option>
+                  <option value="none">无加密（开放）</option>
+                  <option value="psk2">WPA2-PSK</option>
+                  <option value="sae-mixed">WPA2/WPA3 混合</option>
+                  <option value="sae">WPA3-SAE</option>
+                  <option value="psk-mixed">WPA/WPA2 混合</option>
+                  <option value="psk">WPA-PSK</option>
+                </select>
               </label>
             </div>
             <div class="form-row">
@@ -170,12 +185,62 @@
             <thead>
               <tr>
                 <th>名称</th><th>IP</th><th>MAC</th><th>接入方式</th>
-                <th>信号</th><th>速率</th><th>累计流量</th><th>状态</th>
+                <th>信号</th><th>速率</th><th>累计流量</th><th>状态</th><th>操作</th>
               </tr>
             </thead>
             <tbody id="clientsBody"></tbody>
           </table>
         </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>每周流量报告</h2>
+          <div class="form-row compact-row">
+            <button id="generateReportBtn" class="btn primary" type="button">生成每周流量报告</button>
+            <button id="refreshReportsBtn" class="btn" type="button">刷新报告列表</button>
+          </div>
+        </div>
+        <div id="reportBox" class="report-box">
+          <div class="empty">点击“生成每周流量报告”后，将生成独立 HTML 报告并显示扫码二维码；报告保存 48 小时后自动清理。</div>
+        </div>
+        <div id="reportList" class="file-list"></div>
+      </div>
+    </section>
+
+    <section class="view" data-view="apps">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>路由器已安装应用</h2>
+          <div class="form-row compact-row">
+            <input id="packageSearch" placeholder="搜索包名/版本" aria-label="搜索应用">
+            <button id="refreshPackagesBtn" class="btn" type="button">刷新列表</button>
+          </div>
+        </div>
+        <div id="packageSummary" class="muted package-summary"></div>
+        <div class="table-wrap">
+          <table class="package-table">
+            <thead><tr><th>包名</th><th>版本</th><th>架构</th><th>描述</th></tr></thead>
+            <tbody id="packagesBody"><tr><td colspan="4" class="empty">请选择一台具体路由器查看应用列表</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>批量下发安装包</h2></div>
+        <div class="form-row">
+          <label>选择安装包（.ipk / .apk / .opk）
+            <input id="packageFile" type="file" accept=".ipk,.apk,.opk,.IPK,.APK,.OPK">
+          </label>
+        </div>
+        <div class="check-toolbar">
+          <label class="check-item inline-check"><input type="checkbox" id="appInstallAll"><span>全选设备</span></label>
+        </div>
+        <div id="appInstallDevices" class="check-list"></div>
+        <div class="form-row">
+          <button id="installPackageBtn" class="btn primary" type="button">批量下发安装</button>
+          <span id="packageInstallStatus" class="muted"></span>
+        </div>
+        <pre id="packageInstallResult" class="code-block">尚未下发安装包。</pre>
+        <p class="muted">通过路由器插件上传安装包并调用 opkg / apk 安装，插件写操作需开启；单台或多台均可下发，逐台返回结果。</p>
       </div>
     </section>
 
@@ -223,73 +288,50 @@
 
     <section class="view" data-view="access">
       <div class="panel">
-        <div class="panel-head"><h2>批量添加路由器</h2></div>
-        <form id="batchAddForm" class="form-stack" autocomplete="off">
-          <label class="field-label">每行一台路由器：<code>名称|网关IP|用户名|密码|API Token</code>（用户名可省略默认 root，后两项可留空）
-            <textarea id="batchAddText" name="batch_text" rows="5" placeholder="客厅主路由|192.168.1.1|root|password|&#10;卧室路由|192.168.1.2|root|password|"></textarea>
+        <div class="panel-head"><h2>添加 / 更新路由器</h2></div>
+        <form id="quickDeviceForm" class="form-stack" autocomplete="off">
+          <div class="form-row">
+            <label>IP
+              <input id="quickIp" name="gateway_ip" maxlength="255" placeholder="192.168.1.1">
+            </label>
+            <label>连接密钥
+              <input id="quickKey" name="connection_key" type="password" maxlength="256" autocomplete="new-password" placeholder="路由器 root 登录密码">
+            </label>
+          </div>
+          <div class="form-row">
+            <button type="button" id="quickAddBtn" class="btn primary">添加新设备</button>
+            <button type="button" id="quickSaveBtn" class="btn">保存</button>
+            <button type="button" id="quickTestBtn" class="btn">批量测试</button>
+            <span id="quickStatus" class="muted"></span>
+          </div>
+        </form>
+        <pre id="quickResult" class="code-block">尚未操作。</pre>
+        <p class="muted">
+          “连接密钥”用于 SSH 登录路由器（默认用户名 root）以安装/更新插件；插件未安装时会在安装过程中自动生成 API Token 并写回 NAS。
+          “保存”更新当前顶部选中的路由器；“批量测试”测试全部已配置路由器以及上方填写的 IP。
+        </p>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>一键更新</h2></div>
+        <div class="form-row">
+          <label>更新源仓库（owner/repo）
+            <input id="updateRepoInput" maxlength="200" placeholder="TZYLXS/opmanager">
           </label>
-          <div class="form-row">
-            <button type="submit" id="batchAddBtn" class="btn primary">批量添加</button>
-            <span id="batchAddStatus" class="muted"></span>
-          </div>
-        </form>
-        <pre id="batchAddResult" class="code-block">尚未添加。</pre>
-        <p class="muted">
-          网关 IP 相同的设备会更新已有接入配置，新网关 IP 会自动生成设备 ID 并加入配置。密码与 API Token 写入 <code>device.env</code>，不回显也不写入 <code>config.json</code>。
-        </p>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>路由器接入配置</h2></div>
-        <form id="accessForm" class="form-stack" autocomplete="off">
-          <div class="form-row">
-            <label>用户名
-              <input name="username" maxlength="64" placeholder="例如 root" autocomplete="username">
-            </label>
-            <label>密码
-              <input name="password" type="password" maxlength="256" autocomplete="new-password" placeholder="留空保持不变">
-            </label>
-          </div>
-          <div class="form-row">
-            <label>路由器网关 IP
-              <input name="gateway_ip" maxlength="255" placeholder="192.168.1.1">
-            </label>
-            <label>API Token
-              <input name="api_token" type="password" maxlength="512" autocomplete="new-password" placeholder="留空保持不变">
-            </label>
-          </div>
-          <div class="form-row">
-            <button type="submit" id="saveAccessBtn" class="btn primary">保存接入配置</button>
-            <span id="accessStatus" class="muted"></span>
-          </div>
-        </form>
-        <p class="muted">
-          仅填写 IP 时自动使用路由器插件端口 8898，例如 <code>192.168.1.1</code> 会保存为 <code>http://192.168.1.1:8898</code>。
-          密码与 API Token 不会回显，留空表示保持原值；保存后会写入 NAS 数据目录的 <code>config.json</code> 与 <code>device.env</code>，并立即用新配置巡检一次。
-          密码同时用于 SSH 登录路由器（22 端口）执行下方的一键插件安装。
-        </p>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>一键安装 / 更新路由器插件</h2></div>
-        <div class="form-row">
-          <button id="installPluginBtn" class="btn primary">一键安装 / 更新路由器插件</button>
-          <span class="muted">通过 SSH 自动识别 arm64 / armv7 与 opkg / apk</span>
+          <button id="saveRepoBtn" class="btn" type="button">保存更新源</button>
+          <span id="repoStatus" class="muted"></span>
         </div>
-        <pre id="installResult" class="code-block">尚未安装。</pre>
-        <p class="muted">
-          使用接入配置中的用户名、密码与网关 IP 登录路由器，上传本应用内置的路由器插件包并自动配置监听地址、API Token 与开机自启，随后立即巡检验证。
-          若 API Token 为空会自动生成并写回 NAS 配置；路由器需已开启 SSH 且 NAS 可访问 22 端口。
-        </p>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>批量安装 / 更新路由器插件</h2></div>
-        <div id="batchInstallDevices" class="check-list"></div>
-        <div class="form-row">
-          <button id="batchInstallBtn" class="btn primary">批量安装选中路由器插件</button>
-          <span id="batchInstallStatus" class="muted"></span>
+        <div class="check-toolbar">
+          <label class="check-item inline-check"><input type="checkbox" id="updateSelectAll"><span>全选设备</span></label>
+          <span id="updateSelectedCount" class="muted"></span>
         </div>
-        <pre id="batchInstallResult" class="code-block">尚未批量安装。</pre>
+        <div id="updateDevices" class="check-list"></div>
+        <div class="form-row">
+          <button id="updatePluginsBtn" class="btn primary" type="button">一键更新选中设备</button>
+          <span id="updateStatus" class="muted"></span>
+        </div>
+        <pre id="updateResult" class="code-block">尚未更新。</pre>
         <p class="muted">
-          勾选需要安装或更新插件的路由器，批量操作会依次通过 SSH 登录每台路由器上传内置插件包并验证；未配置密码的路由器会返回失败原因而不会中断其它设备。
+          从配置仓库的最新 Release 下载匹配路由器架构与包管理器的插件包，通过 SSH 依次安装并验证；支持全选设备或单选设备。
         </p>
       </div>
       <div class="panel">
@@ -307,6 +349,7 @@
     </section>
   </main>
 
+  <script src="/qrcode.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

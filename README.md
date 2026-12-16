@@ -1,11 +1,11 @@
 # QWRT管理器（opmanager）
 
-面向刷了 QWRT/OpenWrt 的路由器与飞牛 fnOS NAS 的本地管理套件：路由器端安装轻量插件（Go Agent + LuCI 页面），NAS 端安装「QWRT管理器」应用（端口 8891），实时采集并展示路由器状态，支持重启、修改 Wi-Fi、Wi-Fi 重载、WoL 唤醒、配置备份，以及从 NAS 管理端一键给 QWRT/OpenWRT 安装或更新路由器插件。
+面向刷了 QWRT/OpenWrt 的路由器与飞牛 fnOS NAS 的本地管理套件：路由器端安装轻量插件（Go Agent + LuCI 页面），NAS 端安装「QWRT管理器」应用（端口 8891），实时采集并展示路由器状态，支持多路由器管理、重启、修改 Wi-Fi（信道/加密方式）、Wi-Fi 重载、终端 MAC 绑定静态 IP、每周流量报告（扫码查看）、应用列表与批量下发安装包、WoL 唤醒、配置备份，以及按更新源仓库一键通过 SSH 给 QWRT/OpenWRT 安装或更新路由器插件。
 
 已在以下环境实测通过：
 
 - 路由器：360T7（Qihoo 360T7 / MediaTek MT7981 / 2 核 Cortex-A53），QWRT R25.9.18（OpenWrt 24.10.2，kernel 6.6.106，aarch64）
-- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.1，端口 8891
+- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.2，端口 8891
 
 ## 组成
 
@@ -13,38 +13,45 @@
 | --- | --- | --- |
 | 路由器插件源码 | `router-plugin/agent` | Go 编写的 `openwrt-manager-agent`，监听 `0.0.0.0:8898` |
 | 路由器 LuCI 页面 | `router-plugin/openwrt` | 旧版 Lua LuCI 控制器/CBI/视图，菜单「服务 -> QWRT管理器」 |
-| 路由器安装包 | `dist/openwrt-manager-agent_1.0.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
+| 路由器安装包 | `dist/openwrt-manager-agent_1.1.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
 | NAS 应用源码 | `nas-app/` | Python 标准库后端 + 原生前端，无第三方依赖（一键安装使用 NAS 自带的 sshpass + ssh） |
-| NAS 安装包 | `dist/opmanager_1.1.0_x86_64.fpk` | 已签名 fnOS FPK（内含 1.0.0 arm64/armv7 插件包；清单版本 1.1.0 为 fnpack x.y.z 格式要求，应用内显示 1.1） |
+| NAS 安装包 | `dist/opmanager_1.2.0_x86_64.fpk` | 已签名 fnOS FPK（内含 1.1.0 arm64/armv7 插件包；清单版本 1.2.0 为 fnpack x.y.z 格式要求，应用内显示 1.2） |
 | 跨网段中继 | `scripts/tcp_relay.py` | 仅在 NAS 无法直达路由器 LAN 时临时使用 |
 
 ## 已展示指标
 
 - 设备信息：路由器型号、处理器型号、系统版本（固件/OpenWrt/内核/架构）、运行时长、LAN IP/MAC
-- 系统资源：CPU 使用率（总体及分核）、可用/已用内存、存储占用、连接数（conntrack/sockstat）
+- 系统资源：CPU 使用率（总体及分核）、可用/已用内存、存储占用、连接数（conntrack/sockstat），并展示实际物理网口数量与连接状态（RJ45 图标，已连接绿色、未连接灰色）
+- 首页布局：左上「WAN / 上联」、右上「系统资源」、左下「HNAT / PPE 使用率」、右下「设备信息」
 - HNAT：PPE0 / PPE1 使用率与绑定统计
-- 网口：每个网口（lan1/lan2/lan3/wan/eth0/br-lan/ra0/rax0）的链路状态、协商速率、双工、MAC/IP、收发字节/包数、错包、实时收发速率
-- 流量与终端：WAN 信息（兼容 OpenWrt 24.10 route JSON 的 `nexthop` 网关字段，互联网状态准确）、Wi-Fi（2.4G/5G SSID、信道、加密、客户端数）、在线终端（过滤 WAN 侧 ARP，仅保留 LAN 终端）、每个终端累计下行/上行流量（基于 conntrack 字节增量，持久化到路由器 `/etc/openwrt-manager-traffic.json`）、Mesh 信息
+- 网口：每个网口（lan1/lan2/lan3/wan/eth0/br-lan/ra0/rax0）的链路状态、协商速率、双工、MAC/IP、收发字节/包数、错包(收/发累计值)、实时收发速率
+- 流量与终端：WAN 信息（兼容 OpenWrt 24.10 route JSON 的 `nexthop` 网关字段，互联网状态准确）、Wi-Fi（2.4G/5G SSID、信道、加密、客户端数）、在线终端（DHCP 租约仅用于补全信息，活跃终端的判定依据为 Wi-Fi 关联列表与 br-lan ARP，避免把历史租约误判为有线设备）、每个终端累计下行/上行流量（基于 conntrack 字节增量，持久化到路由器 `/tmp/openwrt-manager-traffic.json`，每周一 00:00 刷新，文件上限 300KB）、Mesh 信息
+- 流量恢复：NAS 离线或重启后自动读取路由器临时文件，并按插件时间同步与刷新统计
+- 每周流量报告：按自然周汇总每个终端的上下行流量与在线时长，生成独立 HTML 报告，页面展示二维码可扫码查看，报告保存 48 小时后自动清理
 - 自适应界面：宽屏 3 列卡片/双栏面板，窄窗口自动降为 2 列或单列，表格在面板内横向滚动，不出现页面变形
-- 菜单拆分：总览 / 网口与流量 / Wi-Fi 与操作 / 终端 / 事件 / 审计 / 备份 / 接入 共 8 个独立菜单
-- 事件与审计：后台定时轮询（默认 5 秒）、终端上下线/WAN 断开等事件、写操作/接入配置保存/插件安装审计（参数脱敏）、配置备份记录
+- 菜单拆分：总览 / 网口与流量 / Wi-Fi 与操作 / 应用管理 / 终端 / 事件 / 审计 / 备份 / 接入 共 9 个独立菜单
+- 应用管理：读取路由器已安装应用列表（opkg/apk），选择 .ipk / .apk / .opk 安装包后可全选或单选路由器批量下发安装
+- 事件与审计：后台定时轮询（默认 5 秒）、终端上下线/WAN 断开等事件、写操作/接入配置保存/插件安装/应用下发审计（参数脱敏）、配置备份记录
 
 ## 操作能力
 
 - 重启路由器（需确认）
-- 修改 Wi-Fi：band / ssid / channel / enabled / key（需确认）
+- 修改 Wi-Fi：band / ssid / channel / encryption / enabled / key（需确认）；信道为按 2.4G / 5G 频段分列的下拉菜单，加密方式与信道并排可选（无加密（开放）/ WPA2-PSK / WPA2/WPA3 混合 / WPA3-SAE / WPA/WPA2 混合 / WPA-PSK）
 - Wi-Fi 重载（需确认）
+- 终端 MAC 绑 IP：终端列表提供绑定/解绑按钮，同步写入路由器静态 DHCP（`config host`）并重载 dnsmasq
+- 每周流量报告：终端页生成并展示二维码与报告链接，报告有效期 48 小时
 - WoL 网络唤醒（指定 MAC，由路由器发送广播魔术包）
 - 配置备份：下载并保存路由器配置 tar.gz 到 NAS 数据目录 `backups/`（需确认）
-- 接入配置：在「接入」菜单填写用户名、密码、路由器网关 IP、API Token 并保存；密码/Token 不回显，留空保持原值
-- 一键安装/更新路由器插件：使用接入配置里的用户名、密码与网关 IP，通过 SSH（22 端口）自动识别 arm64/armv7 与 opkg/apk，上传应用内置插件包、配置 API Token 与开机自启并重启，随后立即巡检验证；API Token 为空时自动生成并写回 NAS 配置
+- 添加 / 更新路由器：在「接入」菜单填写 IP 与连接密钥（路由器 root 登录密码），可添加新设备、保存当前设备配置或批量测试已配置设备与表单 IP；「连接密钥」用于 SSH 安装插件，API Token 在新设备安装插件时自动生成并写回 NAS
+- 一键更新：可配置更新源仓库（`owner/repo`，默认 `TZYLXS/opmanager`），勾选全部或单台设备后从仓库最新 Release 下载匹配架构/包管理器的插件包并依次 SSH 安装验证
+- 一键安装/更新路由器插件：使用接入配置里的用户名、连接密钥（SSH 密码）与网关 IP，通过 SSH（22 端口）自动识别 arm64/armv7 与 opkg/apk，上传应用内置插件包、配置 API Token 与开机自启并重启，随后立即巡检验证
 
 ## 路由器端安装
 
 路由器为 aarch64 时：
 
 ```sh
-opkg install openwrt-manager-agent_1.0.0_arm64.ipk
+opkg install openwrt-manager-agent_1.1.0_arm64.ipk
 /etc/init.d/openwrt_manager enable
 /etc/init.d/openwrt_manager start
 ```
@@ -62,9 +69,9 @@ LuCI 页面可查看运行状态、监听地址、令牌、最近操作与日志
 
 ## NAS 端安装与配置
 
-1. 在 fnOS 应用中心安装 `opmanager_1.1.0_x86_64.fpk`。
-2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写并保存用户名、密码、路由器网关 IP 与 API Token；密码与 API Token 留空表示保持原值，保存后立即生效并巡检一次。
-3. 直接在「接入」菜单点击「一键安装 / 更新路由器插件」即可通过 SSH 安装或更新路由器插件（需路由器开启 SSH，NAS 可访问 22 端口）。插件包已内置在 NAS 应用中，无需手动上传。
+1. 在 fnOS 应用中心安装 `opmanager_1.2.0_x86_64.fpk`。
+2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写路由器 IP 与连接密钥（路由器 root 登录密码），点击「添加新设备」或「保存」；「批量测试」可验证已配置设备与表单 IP 是否可达、Token 是否有效。
+3. 在「接入」菜单点击「一键更新选中设备」即可按更新源仓库的最新 Release 通过 SSH 安装或更新路由器插件（需路由器开启 SSH，NAS 可访问 22 端口）；也可单独保存接入配置后使用单台安装接口。插件包默认内置在 NAS 应用中，更新源可在同页配置。
 4. 也可手工编辑数据目录 `/vol2/@appdata/opmanager/config.json`，设备项示例：
 
 ```json
@@ -120,14 +127,25 @@ python scripts/tcp_relay.py 0.0.0.0 18898 192.168.1.1 8898
 - `POST /api/devices/<id>/probe`、`POST /api/devices/<id>/connect`：接入探测/连接测试
 - `POST /api/devices/<id>/settings`：保存接入配置，body `{username, password, gateway_ip, api_token}`；网关 IP 自动规范化为 `http://<IP>:8898`，密码/Token 留空保持原值
 - `POST /api/devices/<id>/install-plugin`：一键通过 SSH 安装/更新路由器插件（自动识别架构和包管理器、配置 Token、重启并巡检验证）
+- `POST /api/devices/batch-test`：批量测试已配置路由器与表单 IP，body `{gateway_ip, connection_key}`
+- `POST /api/devices/update-plugin-batch`：按更新源仓库获取最新 Release 并批量更新插件，body `{device_ids, repo}`
+- `POST /api/settings/update-repo`：保存更新源仓库，body `{repo}`
+- `GET /api/packages?device_id=...`：读取路由器已安装应用列表
+- `POST /api/packages/install-batch`：批量下发安装包，body `{device_ids, filename, content_base64}`（支持 `.ipk` / `.apk` / `.opk`，单包上限 32MB）
+- `POST /api/reports/weekly`：生成指定设备的每周流量 HTML 报告，body `{device_id}`
+- `GET /api/reports`：列出未过期的周报（48 小时自动清理）
+- `GET /reports/<filename>`：查看周报 HTML
 
 ## 路由端 API
 
 - `GET /api/v1/health`：无鉴权健康检查
 - `GET /api/v1/status`：完整状态（`X-Agent-Token`）
+- `GET /api/v1/traffic`：流量统计文件与累计流量数据
 - `GET /api/v1/backup`：配置备份 tar.gz
 - `GET /api/v1/version`：版本信息
-- `POST /api/v1/action`：动作，body `{action, params, confirm, dry_run}`；action 取值 `reboot` / `wifi_reload` / `set_wifi` / `wol`
+- `GET /api/v1/packages`：已安装软件包列表
+- `POST /api/v1/packages/install`：上传并安装 `.ipk` / `.apk` / `.opk`（原始二进制 body，文件名放在 `X-Package-Filename` 请求头）
+- `POST /api/v1/action`：动作，body `{action, params, confirm, dry_run}`；action 取值 `reboot` / `wifi_reload` / `set_wifi` / `wol` / `bind_client` / `unbind_client`
 
 ## 安全说明
 

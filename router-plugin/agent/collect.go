@@ -559,7 +559,6 @@ func collectPorts(prevDev, curDev map[string]netCounters, dt float64, wifiList [
 }
 
 func collectClients(stations []stationInfo, lanIP string) []ClientInfo {
-	now := time.Now().Unix()
 	clientMap := map[string]*ClientInfo{}
 	ensure := func(mac string) *ClientInfo {
 		if c, ok := clientMap[mac]; ok {
@@ -570,41 +569,30 @@ func collectClients(stations []stationInfo, lanIP string) []ClientInfo {
 		return c
 	}
 
+	// DHCP 租约只用于补全在线终端的 IP / 主机名，不能仅凭未过期租约判定在线。
+	leaseByMAC := map[string]dhcpLease{}
 	leasesRaw := readFileString("/tmp/dhcp.leases")
 	if leasesRaw == "" {
 		leasesRaw = readFileString("/var/dhcp.leases")
 	}
 	for _, l := range parseDHCPLeases(leasesRaw) {
-		c := ensure(l.MAC)
-		if c.IP == "" {
-			c.IP = l.IP
-		}
-		if c.Name == "" {
-			c.Name = l.Hostname
-		}
-		if l.Expiry > 0 && l.Expiry < now {
-			c.Online = false
-		}
-	}
-	for _, a := range parseARP(readFileString("/proc/net/arp")) {
-		if !a.Complete {
+		mac := normalizeMAC(l.MAC)
+		if mac == "" {
 			continue
 		}
-		// 只保留 LAN 网桥侧 ARP，过滤 WAN 上联网段的主机。
-		if a.Device != "" && !strings.HasPrefix(a.Device, "br-") {
-			continue
-		}
-		c := ensure(a.MAC)
-		if c.IP == "" {
-			c.IP = a.IP
-		}
-		c.Online = true
+		leaseByMAC[mac] = l
 	}
+
+	staticHosts := parseStaticHostsConfig(readFileString("/etc/config/dhcp"))
 
 	stationByMAC := map[string]stationInfo{}
 	for _, st := range stations {
-		stationByMAC[st.MAC] = st
-		c := ensure(st.MAC)
+		mac := normalizeMAC(st.MAC)
+		if mac == "" {
+			continue
+		}
+		stationByMAC[mac] = st
+		c := ensure(mac)
 		c.Online = true
 		c.Wired = false
 		c.Ifname = st.Ifname
@@ -617,13 +605,47 @@ func collectClients(stations []stationInfo, lanIP string) []ClientInfo {
 			c.Connection = fmt.Sprintf("Wi-Fi (%s)", st.Ifname)
 		}
 	}
-	for _, c := range clientMap {
-		if _, isWifi := stationByMAC[c.MAC]; isWifi {
+
+	// 完整 ARP 条目才视为活跃的有线终端；租约-only 的离线设备不再计入客户端列表。
+	for _, a := range parseARP(readFileString("/proc/net/arp")) {
+		if !a.Complete {
 			continue
 		}
-		c.Wired = true
-		if c.Connection == "" {
-			c.Connection = "有线 (br-lan)"
+		// 只保留 LAN 网桥侧 ARP，过滤 WAN 上联网段的主机。
+		if a.Device != "" && !strings.HasPrefix(a.Device, "br-") {
+			continue
+		}
+		mac := normalizeMAC(a.MAC)
+		if mac == "" {
+			continue
+		}
+		c := ensure(mac)
+		if c.IP == "" {
+			c.IP = a.IP
+		}
+		c.Online = true
+		if _, isWifi := stationByMAC[mac]; !isWifi {
+			c.Wired = true
+			if c.Connection == "" {
+				c.Connection = "有线 (br-lan)"
+			}
+			if c.Ifname == "" {
+				c.Ifname = a.Device
+			}
+		}
+	}
+
+	for mac, c := range clientMap {
+		if l, ok := leaseByMAC[mac]; ok {
+			if c.IP == "" {
+				c.IP = l.IP
+			}
+			if c.Name == "" {
+				c.Name = l.Hostname
+			}
+		}
+		if _, ok := staticHosts[mac]; ok {
+			c.Bound = true
 		}
 	}
 

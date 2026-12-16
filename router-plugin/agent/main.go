@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -67,8 +67,8 @@ func cmdRun(args []string) {
 		Addr:              cfg.Listen,
 		Handler:           NewServer(cfg).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       20 * time.Second,
-		WriteTimeout:      40 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      180 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

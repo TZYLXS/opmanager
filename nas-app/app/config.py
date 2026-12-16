@@ -32,6 +32,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "poll_interval_sec": 5,
     "weak_rssi_dbm": -75,
     "offline_after_missed_polls": 2,
+    "update_repo": "TZYLXS/opmanager",
+    "report_retention_hours": 48,
+    "report_base_url": "",
     "devices": [],
 }
 
@@ -155,6 +158,25 @@ def gateway_host_from_base_url(base_url: str) -> str:
         return urlsplit(raw).hostname or ""
     except ValueError:
         return ""
+
+
+def update_config_settings(updates: dict[str, Any]) -> None:
+    """更新 config.json 顶层非敏感设置（如更新源仓库），保留已有设备与其它字段。"""
+    if not updates:
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {}
+    for key, value in updates.items():
+        if key in {"devices", "password", "token"}:
+            continue
+        raw[key] = value
+    payload = json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
+    tmp = CONFIG_PATH.with_suffix(".json.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, CONFIG_PATH)
 
 
 def update_device_record(device_id: str, updates: dict[str, Any]) -> None:

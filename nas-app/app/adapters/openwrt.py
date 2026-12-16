@@ -44,7 +44,7 @@ class OpenWrtAdapter(RouterAdapter):
         url = self.base_url.rstrip("/") + path
         headers = {
             "Accept": "application/json, application/gzip, */*",
-            "User-Agent": "opmanager-nas/1.1",
+            "User-Agent": "opmanager-nas/1.2",
         }
         if auth and self.token:
             headers["X-Agent-Token"] = self.token
@@ -165,6 +165,8 @@ class OpenWrtAdapter(RouterAdapter):
         }
         if action in {"wifi_reload", "set_wifi"}:
             timeout = max(timeout or 0, 36.0)
+        if action in {"bind_client", "unbind_client"}:
+            timeout = max(timeout or 0, 40.0)
         obj = self._json("POST", "/api/v1/action", payload=payload, timeout=timeout)
         result = obj.get("result")
         if not isinstance(result, dict):
@@ -193,7 +195,7 @@ class OpenWrtAdapter(RouterAdapter):
         if not band:
             raise AdapterError("缺少频段 band（2.4G / 5G）")
         clean: dict[str, Any] = {"band": band}
-        for key in ("ssid", "channel"):
+        for key in ("ssid", "channel", "encryption"):
             value = params.get(key)
             if value is not None and str(value).strip() != "":
                 clean[key] = str(value).strip()
@@ -220,9 +222,74 @@ class OpenWrtAdapter(RouterAdapter):
             return self.wol(params)
         if action == "set_wifi":
             return self.set_wifi(params)
+        if action == "bind_client":
+            mac = str(params.get("mac") or "").strip()
+            ip = str(params.get("ip") or "").strip()
+            if not mac or not ip:
+                raise AdapterError("绑定操作缺少 MAC 或 IP")
+            clean = {"mac": mac, "ip": ip}
+            if params.get("name"):
+                clean["name"] = str(params["name"]).strip()
+            return self._action("bind_client", clean, confirm=True)
+        if action == "unbind_client":
+            mac = str(params.get("mac") or "").strip()
+            if not mac:
+                raise AdapterError("解绑操作缺少 MAC")
+            return self._action("unbind_client", {"mac": mac}, confirm=True)
         if action == "mesh_pair":
             raise UnsupportedAction("QWRT / OpenWRT 路由器不支持 Mesh 配对操作")
         raise UnsupportedAction(f"未知操作: {action}")
+
+    # ---------- 流量 / 应用包 ----------
+    def get_traffic(self) -> dict[str, Any]:
+        return self._json("GET", "/api/v1/traffic", timeout=max(10.0, self.timeout))
+
+    def list_packages(self) -> dict[str, Any]:
+        return self._json("GET", "/api/v1/packages", timeout=max(20.0, self.timeout))
+
+    def install_package(self, filename: str, data: bytes) -> dict[str, Any]:
+        self._require_token()
+        if not self.base_url:
+            raise AdapterError("设备配置缺少 base_url")
+        url = self.base_url.rstrip("/") + "/api/v1/packages/install"
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "opmanager-nas/1.2",
+            "X-Agent-Token": self.token,
+            "X-Package-Filename": filename,
+            "Content-Type": "application/octet-stream",
+        }
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                body = resp.read()
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            code = ""
+            msg = f"HTTP {exc.code}"
+            output = ""
+            try:
+                obj = json.loads(raw.decode("utf-8", "replace"))
+                if isinstance(obj, dict):
+                    code = str(obj.get("code", ""))
+                    msg = str(obj.get("error") or msg)
+                    output = str(obj.get("output") or "")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                msg = raw.decode("utf-8", "replace").strip()[:300] or msg
+            if exc.code in (401, 403):
+                raise AuthError(f"路由器插件鉴权失败（HTTP {exc.code}）：{msg}") from exc
+            raise AdapterError(f"安装包下发失败（HTTP {exc.code}，{code or 'error'}）：{msg}" + (f"\n{output}" if output else "")) from exc
+        except urllib.error.URLError as exc:
+            raise AdapterError(f"无法连接路由器插件 {self.base_url}：{exc.reason}") from exc
+        except (TimeoutError, socket.timeout, OSError) as exc:
+            raise AdapterError(f"安装包下发失败：{exc}") from exc
+        try:
+            obj = json.loads(body.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise AdapterError("路由器插件返回的不是合法 JSON") from exc
+        if not isinstance(obj, dict) or obj.get("ok") is False:
+            raise AdapterError(f"安装包下发失败：{(obj or {}).get('error') or obj}")
+        return obj
 
     # ---------- 备份 ----------
     def backup_config(self) -> tuple[str, bytes, str]:

@@ -13,10 +13,12 @@ EVENT_COOLDOWN_SEC = 1800
 class Monitor:
     """后台定时采集与事件检测。"""
 
-    def __init__(self, config: dict[str, Any], store: Store, adapters: dict[str, Any]):
+    def __init__(self, config: dict[str, Any], store: Store, adapters: dict[str, Any],
+                 report_manager: Any | None = None):
         self.config = config
         self.store = store
         self.adapters = adapters
+        self.report_manager = report_manager
         self.interval = max(1, int(config.get("poll_interval_sec", 5)))
         self.weak_rssi = int(config.get("weak_rssi_dbm", -75))
         self._stop = threading.Event()
@@ -26,6 +28,10 @@ class Monitor:
         self._baseline: set[str] = set()
         self._cooldown: dict[str, float] = {}
         self._last_error: dict[str, str] = {}
+        # 插件安装/升级期间暂停后台采集，避免 agent 重启瞬间误报 poll_error。
+        self._paused: dict[str, int] = {}
+        self._traffic_synced: set[str] = set()
+        self._had_poll_error: set[str] = set()
 
         for device_id in adapters:
             cached = store.load_state(f"latest-{device_id}")
@@ -41,6 +47,22 @@ class Monitor:
     def stop(self) -> None:
         self._stop.set()
 
+    def pause(self, device_id: str) -> None:
+        with self._lock:
+            self._paused[device_id] = self._paused.get(device_id, 0) + 1
+
+    def resume(self, device_id: str) -> None:
+        with self._lock:
+            remaining = self._paused.get(device_id, 0) - 1
+            if remaining > 0:
+                self._paused[device_id] = remaining
+            else:
+                self._paused.pop(device_id, None)
+
+    def is_paused(self, device_id: str) -> bool:
+        with self._lock:
+            return self._paused.get(device_id, 0) > 0
+
     def _run(self) -> None:
         # 启动后稍等，避免与 HTTP 服务初始化抢输出。
         if self._stop.wait(1.0):
@@ -48,7 +70,7 @@ class Monitor:
         while not self._stop.is_set():
             cycle_started = time.monotonic()
             for device_id, adapter in list(self.adapters.items()):
-                if not self._device_enabled(device_id):
+                if not self._device_enabled(device_id) or self.is_paused(device_id):
                     continue
                 try:
                     self.poll_now(device_id)
@@ -80,6 +102,34 @@ class Monitor:
         with self._lock:
             self._latest[device_id] = snapshot
             self._last_error.pop(device_id, None)
+
+        # NAS 重启或断线恢复后的首轮：读取路由器 /tmp 流量临时文件，同步插件时间与周起始。
+        plugin_traffic = None
+        need_sync = device_id not in self._traffic_synced or device_id in self._had_poll_error
+        if need_sync and hasattr(adapter, "get_traffic"):
+            try:
+                plugin_traffic = adapter.get_traffic()
+                if isinstance(plugin_traffic, dict):
+                    self.store.save_state(f"plugin-traffic-{device_id}", plugin_traffic)
+                    if self.report_manager:
+                        self.report_manager.sync_plugin_traffic(device_id, plugin_traffic)
+                    self._traffic_synced.add(device_id)
+                    self._had_poll_error.discard(device_id)
+            except Exception:  # 旧版插件暂无 /api/v1/traffic 或瞬时失败，不影响巡检
+                plugin_traffic = None
+        if self.report_manager:
+            try:
+                dev_name = ""
+                for dev in self.config.get("devices", []):
+                    if str(dev.get("id")) == device_id:
+                        dev_name = str(dev.get("name") or dev.get("id") or device_id)
+                        break
+                self.report_manager.record_poll(
+                    device_id, data, device_name=dev_name, plugin_traffic=plugin_traffic,
+                )
+            except Exception:  # 周报统计不能影响主巡检
+                pass
+
         self.store.append("snapshots", {
             "ts": snapshot["ts"],
             "device_id": device_id,
@@ -139,7 +189,12 @@ class Monitor:
         self.store.append("events", event)
 
     def _record_poll_error(self, device_id: str, exc: Exception) -> None:
+        # 安装窗口内已经在途的采集失败不记录，避免把重启瞬间当成故障。
+        if self.is_paused(device_id):
+            return
         message = str(exc) or exc.__class__.__name__
+        self._had_poll_error.add(device_id)
+        self._traffic_synced.discard(device_id)
         previous = self._last_error.get(device_id)
         self._last_error[device_id] = message
         snapshot = {

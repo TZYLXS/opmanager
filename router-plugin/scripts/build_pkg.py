@@ -31,7 +31,7 @@ LUCI = ROOT / "openwrt" / "luci-app-openwrt-manager"
 AGENT = ROOT / "agent"
 
 PKG_NAME = "luci-app-openwrt-manager"
-PKG_VERSION = "1.0.0"
+PKG_VERSION = "1.1.0"
 PKG_RELEASE = "1"
 MAINTAINER = "QWRT Manager <openwrt-manager@local>"
 DESCRIPTION = ("QWRT管理器路由插件：向飞牛 NAS 暴露 OpenWRT/QWRT 状态（路由器型号、处理器/SoC、系统版本、"

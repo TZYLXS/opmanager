@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
 import logging
 import os
@@ -33,10 +36,12 @@ from .config import (
     token_env_name,
     update_device_env,
     update_device_record,
+    update_config_settings,
     upsert_device_records,
 )
-from .installer import InstallError, install_router_plugin
+from .installer import InstallError, RepoPackageResolver, install_router_plugin, parse_repo_spec
 from .monitor import Monitor
+from .reports import TrafficReportManager
 from .storage import Store, now_iso, redact
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -66,7 +71,8 @@ for device in CONFIG.get("devices", []):
     if device.get("enabled", True):
         ADAPTERS[str(device["id"])] = create_adapter(device)
 
-MONITOR = Monitor(CONFIG, STORE, ADAPTERS)
+REPORT_MANAGER = TrafficReportManager(int(CONFIG.get("report_retention_hours", 48)))
+MONITOR = Monitor(CONFIG, STORE, ADAPTERS, REPORT_MANAGER)
 
 DANGEROUS_ACTIONS = {"reboot", "set_wifi", "wifi_reload", "mesh_pair"}
 STATIC_FILES = {
@@ -75,6 +81,7 @@ STATIC_FILES = {
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/icon.png": ("icon.png", "image/png"),
+    "/qrcode.js": ("qrcode.js", "application/javascript; charset=utf-8"),
 }
 
 
@@ -99,12 +106,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json(self) -> dict:
+    def _read_json(self, max_bytes: int = 1_048_576) -> dict:
         length = int(self.headers.get("Content-Length", 0) or 0)
         if length <= 0:
             return {}
-        if length > 1_048_576:
-            raise ValueError("请求体超过 1 MiB")
+        if length > max_bytes:
+            raise ValueError(f"请求体超过 {max_bytes // (1024 * 1024)} MiB")
         raw = self.rfile.read(length)
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
@@ -135,6 +142,10 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_static(filename, mime)
             return
 
+        if path.startswith("/reports/"):
+            self._serve_report(path[len("/reports/"):])
+            return
+
         if path == "/api/health":
             self._json(200, {"ok": True, "version": __version__, "ts": now_iso()})
             return
@@ -145,6 +156,8 @@ class Handler(BaseHTTPRequestHandler):
                 "version": __version__,
                 "poll_interval_sec": CONFIG.get("poll_interval_sec"),
                 "weak_rssi_dbm": CONFIG.get("weak_rssi_dbm"),
+                "update_repo": CONFIG.get("update_repo", ""),
+                "report_retention_hours": CONFIG.get("report_retention_hours", 48),
                 "devices": [public_device_config(d) for d in CONFIG.get("devices", [])],
             })
             return
@@ -188,6 +201,57 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"backups": STORE.list_backups()})
             return
 
+        if path == "/api/packages":
+            device_id = self._device_id(query)
+            if not device_id:
+                self._json(404, {"ok": False, "error": "没有可用设备"})
+                return
+            adapter = ADAPTERS.get(device_id)
+            if not adapter:
+                self._json(404, {"ok": False, "error": "设备不存在或未启用"})
+                return
+            try:
+                result = adapter.list_packages()
+                self._json(200, {"ok": True, "device_id": device_id, **result})
+            except AuthError as exc:
+                self._json(401, {"ok": False, "code": "auth_error", "error": str(exc)})
+            except AdapterError as exc:
+                self._json(502, {"ok": False, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/reports":
+            base = self._report_public_base()
+            items = []
+            for meta in REPORT_MANAGER.list_reports():
+                item = dict(meta)
+                item["url"] = base + str(meta.get("url_path") or "")
+                items.append(item)
+            self._json(200, {
+                "ok": True,
+                "retention_hours": int(CONFIG.get("report_retention_hours", 48)),
+                "reports": items,
+            })
+            return
+
+        if path == "/api/reports/weekly":
+            device_id = self._device_id(query)
+            if not device_id:
+                self._json(404, {"ok": False, "error": "请先选择一台具体路由器"})
+                return
+            device = next((d for d in CONFIG.get("devices", []) if str(d.get("id")) == device_id), None)
+            if not device:
+                self._json(404, {"ok": False, "error": "设备不存在"})
+                return
+            try:
+                meta = REPORT_MANAGER.generate_weekly_report(device_id, str(device.get("name") or device_id))
+                meta["url"] = self._report_public_base() + meta["url_path"]
+                self._json(200, {"ok": True, "report": meta})
+            except Exception as exc:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": f"生成周报失败：{exc}"})
+            return
+
         self._json(404, {"ok": False, "error": f"未知路径: {path}"})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -196,7 +260,8 @@ class Handler(BaseHTTPRequestHandler):
         query = self._query()
 
         try:
-            body = self._read_json()
+            max_body = 45 * 1024 * 1024 if path == "/api/packages/install-batch" else 1_048_576
+            body = self._read_json(max_body)
         except (json.JSONDecodeError, ValueError) as exc:
             self._json(400, {"ok": False, "error": f"无效 JSON: {exc}"})
             return
@@ -205,8 +270,23 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/devices/batch":
             self._handle_batch_add(body)
             return
+        if path == "/api/devices/batch-test":
+            self._handle_batch_test(body)
+            return
+        if path == "/api/settings/update-repo":
+            self._handle_update_repo(body)
+            return
         if path == "/api/devices/install-plugin-batch":
             self._handle_batch_install(body)
+            return
+        if path == "/api/devices/update-plugin-batch":
+            self._handle_update_plugin_batch(body)
+            return
+        if path == "/api/packages/install-batch":
+            self._handle_package_install_batch(body)
+            return
+        if path == "/api/reports/weekly":
+            self._handle_report_generate(body)
             return
         if path == "/api/poll-all":
             self._handle_poll_all()
@@ -261,7 +341,8 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json(404, {"ok": False, "error": f"未知路径: {path}"})
 
-    def _install_plugin_result(self, device_id: str) -> tuple[int, dict]:
+    def _install_plugin_result(self, device_id: str, package_selector=None,
+                               audit_action: str = "install_plugin") -> tuple[int, dict]:
         started = datetime.now()
         device = next(
             (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
@@ -295,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
 
         audit_record = {
             "device_id": device_id,
-            "action": "install_plugin",
+            "action": audit_action,
             "params": {
                 "username": username,
                 "host": host,
@@ -304,71 +385,77 @@ class Handler(BaseHTTPRequestHandler):
             "source": "web",
             "status": "started",
         }
+        MONITOR.pause(device_id)
         try:
-            result = install_router_plugin(host, username, password, token)
-            audit_record["params"].update({
-                "arch": result.get("arch"),
-                "package_manager": result.get("package_manager"),
-                "package": result.get("package"),
-                "package_version": result.get("package_version"),
-            })
+            try:
+                result = install_router_plugin(host, username, password, token, package_selector=package_selector)
+                audit_record["params"].update({
+                    "arch": result.get("arch"),
+                    "package_manager": result.get("package_manager"),
+                    "package": result.get("package"),
+                    "package_version": result.get("package_version"),
+                })
 
-            verify_error: Exception | None = None
-            for _attempt in range(3):
-                try:
-                    ADAPTERS[device_id] = create_adapter(device)
-                    snap = MONITOR.poll_now(device_id)
-                    data = snap.get("data") or {}
-                    result["verified"] = True
-                    result["agent_version"] = (data.get("agent") or {}).get("version")
-                    result["model"] = (data.get("device") or {}).get("model")
-                    verify_error = None
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    verify_error = exc
-                    time.sleep(0.7)
-            if verify_error is not None:
-                raise InstallError(
-                    f"路由器插件已安装，但 NAS 巡检验证失败：{verify_error}",
-                    code="verify_failed",
-                    output=str(result.get("log") or ""),
-                )
+                verify_error: Exception | None = None
+                for _attempt in range(3):
+                    try:
+                        ADAPTERS[device_id] = create_adapter(device)
+                        snap = MONITOR.poll_now(device_id)
+                        data = snap.get("data") or {}
+                        result["verified"] = True
+                        result["agent_version"] = (data.get("agent") or {}).get("version")
+                        result["model"] = (data.get("device") or {}).get("model")
+                        verify_error = None
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        verify_error = exc
+                        time.sleep(0.7)
+                if verify_error is not None:
+                    raise InstallError(
+                        f"路由器插件已安装，但 NAS 巡检验证失败：{verify_error}",
+                        code="verify_failed",
+                        output=str(result.get("log") or ""),
+                    )
 
-            audit_record.update({
-                "status": "success",
-                "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
-            })
-            STORE.append("audit", audit_record)
-            return 200, {"ok": True, "result": result}
-        except InstallError as exc:
-            audit_record.update({
-                "status": "failed",
-                "code": exc.code,
-                "error": str(exc),
-                "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
-            })
-            STORE.append("audit", audit_record)
-            return 502, {
-                "ok": False,
-                "code": exc.code,
-                "error": str(exc),
-                "output": (exc.output or "")[-6000:],
-            }
-        except Exception as exc:  # noqa: BLE001
-            audit_record.update({
-                "status": "failed",
-                "code": "error",
-                "error": str(exc),
-                "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
-            })
-            STORE.append("audit", audit_record)
-            return 500, {"ok": False, "code": "error", "error": str(exc)}
+                audit_record.update({
+                    "status": "success",
+                    "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
+                })
+                STORE.append("audit", audit_record)
+                return 200, {"ok": True, "result": result}
+            except InstallError as exc:
+                audit_record.update({
+                    "status": "failed",
+                    "code": exc.code,
+                    "error": str(exc),
+                    "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
+                })
+                STORE.append("audit", audit_record)
+                return 502, {
+                    "ok": False,
+                    "code": exc.code,
+                    "error": str(exc),
+                    "output": (exc.output or "")[-6000:],
+                }
+            except Exception as exc:  # noqa: BLE001
+                audit_record.update({
+                    "status": "failed",
+                    "code": "error",
+                    "error": str(exc),
+                    "duration_ms": int((datetime.now() - started).total_seconds() * 1000),
+                })
+                STORE.append("audit", audit_record)
+                return 500, {"ok": False, "code": "error", "error": str(exc)}
+        finally:
+            MONITOR.resume(device_id)
 
     def _handle_install_plugin(self, device_id: str) -> None:
         status, payload = self._install_plugin_result(device_id)
         self._json(status, payload)
 
-    def _handle_batch_install(self, body: dict) -> None:
+    def _handle_batch_install(self, body: dict, package_selector=None,
+                              audit_action: str = "batch_install_plugins",
+                              extra_params: dict | None = None) -> None:
         wanted = body.get("device_ids")
         ids = [str(i) for i in wanted if str(i)] if isinstance(wanted, list) else []
         devices = CONFIG.get("devices", [])
@@ -384,7 +471,9 @@ class Handler(BaseHTTPRequestHandler):
         results: list[dict] = []
         for device in targets:
             device_id = str(device.get("id", ""))
-            status, payload = self._install_plugin_result(device_id)
+            status, payload = self._install_plugin_result(
+                device_id, package_selector=package_selector, audit_action=audit_action,
+            )
             entry: dict[str, object] = {
                 "device_id": device_id,
                 "name": device.get("name") or device_id,
@@ -406,14 +495,17 @@ class Handler(BaseHTTPRequestHandler):
 
         success = sum(1 for r in results if r.get("ok"))
         failed = len(results) - success
+        audit_params = {
+            "device_ids": [r["device_id"] for r in results],
+            "success": success,
+            "failed": failed,
+        }
+        if extra_params:
+            audit_params.update(extra_params)
         STORE.append("audit", {
             "device_id": "*",
-            "action": "batch_install_plugins",
-            "params": {
-                "device_ids": [r["device_id"] for r in results],
-                "success": success,
-                "failed": failed,
-            },
+            "action": audit_action,
+            "params": audit_params,
             "source": "web",
             "status": "success" if results and failed == 0 else ("partial" if success else "failed"),
         })
@@ -423,6 +515,260 @@ class Handler(BaseHTTPRequestHandler):
             "success": success,
             "failed": failed,
         })
+
+    def _handle_update_plugin_batch(self, body: dict) -> None:
+        body = body or {}
+        repo_raw = str(body.get("repo") or CONFIG.get("update_repo") or "").strip()
+        try:
+            repo = parse_repo_spec(repo_raw)
+            resolver = RepoPackageResolver(repo)
+            resolver._load_release()
+        except InstallError as exc:
+            self._json(502, {"ok": False, "code": exc.code, "error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._json(502, {"ok": False, "error": f"读取更新源失败：{exc}"})
+            return
+        self._handle_batch_install(
+            body,
+            package_selector=resolver.get,
+            audit_action="update_plugin_batch",
+            extra_params={"repo": repo},
+        )
+
+    def _handle_update_repo(self, body: dict) -> None:
+        raw = str((body or {}).get("repo") or "").strip()
+        try:
+            repo = parse_repo_spec(raw)
+        except InstallError as exc:
+            self._json(400, {"ok": False, "error": str(exc)})
+            return
+        try:
+            update_config_settings({"update_repo": repo})
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": f"保存更新源失败：{exc}"})
+            return
+        CONFIG["update_repo"] = repo
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "save_update_repo",
+            "params": {"repo": repo},
+            "source": "web",
+            "status": "success",
+        })
+        self._json(200, {"ok": True, "repo": repo})
+
+    def _handle_batch_test(self, body: dict) -> None:
+        body = body or {}
+        results: list[dict] = []
+        for device in CONFIG.get("devices", []):
+            if not device.get("enabled", True):
+                continue
+            device_id = str(device.get("id", ""))
+            adapter = ADAPTERS.get(device_id)
+            if not adapter:
+                continue
+            item: dict[str, object] = {
+                "device_id": device_id,
+                "name": device.get("name") or device_id,
+                "gateway_ip": device.get("gateway_ip") or "",
+            }
+            try:
+                probe = adapter.probe()
+                item.update({"ok": True, "reachable": True, "service": probe.get("service"),
+                             "version": probe.get("version"), "health": probe})
+            except Exception as exc:  # noqa: BLE001
+                item.update({"ok": False, "reachable": False, "error": str(exc)})
+                results.append(item)
+                continue
+            if hasattr(adapter, "login"):
+                try:
+                    login = adapter.login()
+                    item["token_ok"] = True
+                    item["login"] = login
+                except Exception as exc:  # noqa: BLE001
+                    item["token_ok"] = False
+                    item["auth_error"] = str(exc)
+            results.append(item)
+
+        # 可选：测试表单里刚填写的 IP 和连接密钥（不写入配置）。
+        inline_ip = str(body.get("gateway_ip") or "").strip()
+        if inline_ip:
+            key = str(body.get("connection_key") or "").strip()
+            inline: dict[str, object] = {"device_id": "__inline__", "name": inline_ip, "gateway_ip": inline_ip}
+            try:
+                base_url = normalize_base_url(inline_ip)
+                temp = create_adapter({
+                    "id": "__inline__", "name": inline_ip, "adapter": "openwrt",
+                    "base_url": base_url, "username": "root", "password": key, "token": key,
+                    "timeout_sec": 6,
+                })
+                probe = temp.probe()
+                inline.update({"ok": True, "reachable": True, "service": probe.get("service"),
+                               "version": probe.get("version")})
+                if key:
+                    try:
+                        login = temp.login()
+                        inline["token_ok"] = True
+                        inline["login"] = login
+                    except Exception as exc:  # noqa: BLE001
+                        inline["token_ok"] = False
+                        inline["auth_error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                inline.update({"ok": False, "reachable": False, "error": str(exc)})
+            results.append(inline)
+
+        self._json(200, {
+            "ok": True,
+            "results": results,
+            "success": sum(1 for r in results if r.get("ok")),
+            "failed": sum(1 for r in results if not r.get("ok")),
+        })
+
+    def _handle_report_generate(self, body: dict) -> None:
+        device_id = str((body or {}).get("device_id") or "").strip() or default_device_id()
+        if not device_id:
+            self._json(404, {"ok": False, "error": "请先选择一台具体路由器"})
+            return
+        device = next((d for d in CONFIG.get("devices", []) if str(d.get("id")) == device_id), None)
+        if not device:
+            self._json(404, {"ok": False, "error": "设备不存在"})
+            return
+        try:
+            meta = REPORT_MANAGER.generate_weekly_report(device_id, str(device.get("name") or device_id))
+            meta["url"] = self._report_public_base() + meta["url_path"]
+            self._json(200, {"ok": True, "report": meta})
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": f"生成每周流量报告失败：{exc}"})
+
+    def _handle_package_install_batch(self, body: dict) -> None:
+        body = body or {}
+        filename = os.path.basename(str(body.get("filename") or "").strip())
+        if not filename:
+            self._json(400, {"ok": False, "error": "缺少安装包文件名"})
+            return
+        ext = os.path.splitext(filename)[1].lower()
+        if ext not in {".ipk", ".apk", ".opk"}:
+            self._json(400, {"ok": False, "error": "仅支持 .ipk / .apk / .opk 安装包"})
+            return
+        try:
+            data = base64.b64decode(str(body.get("content_base64") or ""), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            self._json(400, {"ok": False, "error": f"安装包内容解码失败：{exc}"})
+            return
+        if not data:
+            self._json(400, {"ok": False, "error": "安装包内容为空"})
+            return
+        if len(data) > 32 * 1024 * 1024:
+            self._json(400, {"ok": False, "error": "安装包不能超过 32MB"})
+            return
+        digest = hashlib.sha256(data).hexdigest()
+        wanted = body.get("device_ids")
+        ids = [str(i) for i in wanted if str(i)] if isinstance(wanted, list) else []
+        devices = CONFIG.get("devices", [])
+        if ids:
+            wanted_set = set(ids)
+            targets = [d for d in devices if str(d.get("id", "")) in wanted_set and d.get("enabled", True)]
+        else:
+            self._json(400, {"ok": False, "error": "请至少勾选一台路由器"})
+            return
+
+        results: list[dict] = []
+        for device in targets:
+            device_id = str(device.get("id", ""))
+            adapter = ADAPTERS.get(device_id)
+            entry: dict[str, object] = {
+                "device_id": device_id,
+                "name": device.get("name") or device_id,
+                "ok": False,
+            }
+            if not adapter or not hasattr(adapter, "install_package"):
+                entry["error"] = "设备不存在、未启用或适配器不支持安装包下发"
+                results.append(entry)
+                continue
+            MONITOR.pause(device_id)
+            try:
+                res = adapter.install_package(filename, data)
+                entry.update({"ok": True, "result": res})
+            except Exception as exc:  # noqa: BLE001
+                entry["error"] = str(exc)
+            finally:
+                MONITOR.resume(device_id)
+            results.append(entry)
+
+        success = sum(1 for r in results if r.get("ok"))
+        failed = len(results) - success
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "batch_install_package",
+            "params": {
+                "filename": filename,
+                "size": len(data),
+                "sha256": digest,
+                "device_ids": [r["device_id"] for r in results],
+                "success": success,
+                "failed": failed,
+            },
+            "source": "web",
+            "status": "success" if results and failed == 0 else ("partial" if success else "failed"),
+        })
+        self._json(200, {
+            "ok": True,
+            "filename": filename,
+            "size": len(data),
+            "sha256": digest,
+            "results": results,
+            "success": success,
+            "failed": failed,
+        })
+
+    def _report_public_base(self) -> str:
+        configured = str(CONFIG.get("report_base_url") or "").strip().rstrip("/")
+        if configured:
+            return configured
+        proto = str(self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip() or "http"
+        host = str(self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
+        if not host:
+            host = f"127.0.0.1:{CONFIG.get('port', 8891)}"
+        hostname = host.split(":")[0]
+        if hostname in {"127.0.0.1", "localhost", "::1"}:
+            ip = self._detect_local_ip()
+            if ip:
+                host = f"{ip}:{CONFIG.get('port', 8891)}"
+        return f"{proto}://{host}"
+
+    @staticmethod
+    def _detect_local_ip() -> str:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.connect(("10.255.255.255", 1))
+                return sock.getsockname()[0]
+            finally:
+                sock.close()
+        except OSError:
+            pass
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return ""
+
+    def _serve_report(self, filename: str) -> None:
+        path = REPORT_MANAGER.get_report_file(filename)
+        if not path:
+            self._json(404, {"ok": False, "error": "报告不存在或已过期（保存 48 小时）"})
+            return
+        try:
+            content = path.read_bytes()
+        except OSError:
+            self._json(404, {"ok": False, "error": "报告文件不可读"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
 
     @staticmethod
     def _parse_batch_device_line(line: str) -> dict | None:
@@ -654,7 +1000,9 @@ class Handler(BaseHTTPRequestHandler):
         targets = [
             (str(d.get("id", "")), str(d.get("name") or d.get("id", "")))
             for d in CONFIG.get("devices", [])
-            if d.get("enabled", True) and str(d.get("id", "")) in ADAPTERS
+            if d.get("enabled", True)
+            and str(d.get("id", "")) in ADAPTERS
+            and not MONITOR.is_paused(str(d.get("id", "")))
         ]
         if not targets:
             self._json(200, {"ok": True, "results": []})

@@ -144,6 +144,7 @@ type ClientInfo struct {
 	Ifname     string  `json:"ifname,omitempty"`
 	RxBytes    uint64  `json:"rx_bytes"`
 	TxBytes    uint64  `json:"tx_bytes"`
+	Bound      bool    `json:"bound"`
 }
 
 type ControllerInfo struct {

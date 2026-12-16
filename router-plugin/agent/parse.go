@@ -356,6 +356,61 @@ func parseARP(data string) []arpEntry {
 	return out
 }
 
+// parseStaticHostsConfig 从 /etc/config/dhcp 中解析 config host 静态绑定，返回 MAC -> IP。
+func parseStaticHostsConfig(data string) map[string]string {
+	out := map[string]string{}
+	inHost := false
+	macs := []string{}
+	ip := ""
+	flush := func() {
+		if ip != "" {
+			for _, m := range macs {
+				if m != "" {
+					out[m] = ip
+				}
+			}
+		}
+		macs = nil
+		ip = ""
+	}
+	for _, rawLine := range strings.Split(data, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "config ") {
+			flush()
+			fields := strings.Fields(line)
+			inHost = len(fields) >= 2 && fields[1] == "host"
+			continue
+		}
+		if !inHost {
+			continue
+		}
+		if !strings.HasPrefix(line, "option ") && !strings.HasPrefix(line, "list ") {
+			continue
+		}
+		parts := strings.SplitN(line, " ", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		key := strings.TrimSpace(parts[1])
+		val := strings.Trim(strings.TrimSpace(parts[2]), `"'`)
+		switch key {
+		case "mac":
+			for _, item := range strings.Fields(val) {
+				if m := normalizeMAC(item); m != "" {
+					macs = append(macs, m)
+				}
+			}
+		case "ip":
+			ip = strings.TrimSpace(val)
+		}
+	}
+	flush()
+	return out
+}
+
 type iwinfoData struct {
 	ESSID       string
 	Mode        string

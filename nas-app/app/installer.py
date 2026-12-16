@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import ROOT_DIR
 
@@ -155,7 +159,126 @@ def _package_path(arch: str, package_manager: str) -> tuple[Path, str]:
     return pkg, match.group(1) if match else "unknown"
 
 
-def install_router_plugin(host: str, username: str, password: str, token: str) -> dict[str, Any]:
+def parse_repo_spec(repo: str) -> str:
+    raw = str(repo or "").strip()
+    if not raw:
+        raise InstallError("未配置更新源仓库", code="repo_invalid")
+    raw = raw.rstrip("/")
+    if raw.startswith("http://") or raw.startswith("https://"):
+        m = re.match(r"^https?://github\.com/([^/]+)/([^/]+?)(?:\.git)?(?:/releases.*)?$", raw)
+        if not m:
+            raise InstallError("更新源仓库格式应为 owner/repo 或 https://github.com/owner/repo", code="repo_invalid")
+        return f"{m.group(1)}/{m.group(2)}"
+    if raw.startswith("github.com/"):
+        raw = raw[len("github.com/"):]
+    if raw.endswith(".git"):
+        raw = raw[:-4]
+    if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", raw):
+        raise InstallError("更新源仓库格式应为 owner/repo（例如 TZYLXS/opmanager）", code="repo_invalid")
+    return raw
+
+
+class RepoPackageResolver:
+    """从配置的 GitHub 仓库最新 Release 下载匹配架构的插件包。"""
+
+    def __init__(self, repo: str):
+        self.repo = parse_repo_spec(repo)
+        self._release: dict[str, Any] | None = None
+        self._asset_map: dict[str, dict[str, Any]] = {}
+        self._sums: dict[str, str] | None = None
+        self._cache_dir = Path(tempfile.mkdtemp(prefix="opmanager-update-"))
+        self._downloaded: dict[str, tuple[Path, str]] = {}
+
+    def _fetch_json(self, url: str, timeout: float = 20.0) -> Any:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "opmanager-nas/1.2",
+            "Accept": "application/vnd.github+json",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")[:300]
+            raise InstallError(f"读取更新源仓库 {self.repo} 失败（HTTP {exc.code}）：{body}", code="repo_fetch_failed") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise InstallError(f"读取更新源仓库 {self.repo} 失败：{exc}", code="repo_fetch_failed") from exc
+
+    def _load_release(self) -> None:
+        if self._release is not None:
+            return
+        data = self._fetch_json(f"https://api.github.com/repos/{self.repo}/releases/latest")
+        if not isinstance(data, dict) or not isinstance(data.get("assets"), list):
+            raise InstallError(f"更新源仓库 {self.repo} 没有可用的 Release", code="repo_no_release")
+        self._release = data
+        for asset in data.get("assets", []):
+            if isinstance(asset, dict) and asset.get("name") and asset.get("browser_download_url"):
+                self._asset_map[str(asset["name"])] = asset
+
+    def _load_sums(self) -> dict[str, str]:
+        if self._sums is not None:
+            return self._sums
+        self._sums = {}
+        asset = self._asset_map.get("SHA256SUMS")
+        if not asset:
+            return self._sums
+        try:
+            req = urllib.request.Request(str(asset["browser_download_url"]), headers={"User-Agent": "opmanager-nas/1.2"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                text = resp.read().decode("utf-8", "replace")
+            for line in text.splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+                    self._sums[parts[-1].lstrip("*")] = parts[0].lower()
+        except Exception:  # noqa: BLE001
+            self._sums = {}
+        return self._sums
+
+    def get(self, arch: str, package_manager: str) -> tuple[Path, str]:
+        self._load_release()
+        ext = "ipk" if package_manager == "opkg" else "apk"
+        candidates: list[tuple[tuple[int, ...], str, str, dict[str, Any]]] = []
+        for name, asset in self._asset_map.items():
+            m = re.match(r"^openwrt-manager-agent_(\d+(?:\.\d+)*)_" + re.escape(arch) + r"\." + re.escape(ext) + r"$", name)
+            if not m:
+                continue
+            version = m.group(1)
+            candidates.append((tuple(int(x) for x in version.split(".")), version, name, asset))
+        if not candidates:
+            # 兼容不带版本号的通用命名
+            for name, asset in self._asset_map.items():
+                if name.endswith(f"_{arch}.{ext}"):
+                    candidates.append(((0,), "latest", name, asset))
+        if not candidates:
+            raise InstallError(
+                f"更新源 {self.repo} 最新 Release 中缺少 {arch} / {ext} 插件包",
+                code="repo_asset_missing",
+            )
+        candidates.sort(key=lambda item: item[0])
+        _ver_key, version, name, asset = candidates[-1]
+        if name in self._downloaded:
+            return self._downloaded[name]
+        url = str(asset["browser_download_url"])
+        target = self._cache_dir / name
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "opmanager-nas/1.2"})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(target, "wb") as fh:
+                shutil.copyfileobj(resp, fh)
+        except Exception as exc:  # noqa: BLE001
+            raise InstallError(f"下载更新包 {name} 失败：{exc}", code="repo_download_failed") from exc
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        expected = self._load_sums().get(name)
+        if expected and expected != digest:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise InstallError(f"更新包 {name} SHA256 校验不一致", code="repo_checksum_failed")
+        self._downloaded[name] = (target, version)
+        return target, version
+
+
+def install_router_plugin(host: str, username: str, password: str, token: str,
+                          package_selector: Callable[[str, str], tuple[Path, str]] | None = None) -> dict[str, Any]:
     logs: list[str] = []
     router = detect_router(host, username, password)
     logs.append(
@@ -163,7 +286,10 @@ def install_router_plugin(host: str, username: str, password: str, token: str) -
         + (f"，已装插件={router['installed_version']}" if router["installed_version"] else "，当前未安装插件")
     )
 
-    pkg, pkg_version = _package_path(router["arch"], router["package_manager"])
+    if package_selector is not None:
+        pkg, pkg_version = package_selector(router["arch"], router["package_manager"])
+    else:
+        pkg, pkg_version = _package_path(router["arch"], router["package_manager"])
     data = pkg.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     remote_tmp = f"/tmp/{pkg.name}"
