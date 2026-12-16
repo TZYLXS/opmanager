@@ -14,6 +14,7 @@ const state = {
   packageManager: "",
   reports: [],
   network: null,
+  bridgeDiscovered: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -108,7 +109,12 @@ function signalClass(rssi) {
 
 function kv(obj, mapping) {
   return mapping.map(([label, key, render]) => {
-    const raw = key.split(".").reduce((acc, k) => (acc || {})[k], obj);
+    if (typeof key === "function" && render === undefined) {
+      render = key;
+      key = "";
+    }
+    if (typeof key !== "string") key = key === null || key === undefined ? "" : String(key);
+    const raw = key ? key.split(".").reduce((acc, k) => (acc || {})[k], obj) : undefined;
     const value = render ? render(raw, obj) : escapeHtml(raw);
     return `<div class="k">${escapeHtml(label)}</div><div class="v">${value}</div>`;
   }).join("");
@@ -180,14 +186,42 @@ function renderAppInstallDevices() {
   );
 }
 
+function renderTokenDevices() {
+  renderDeviceChecklist(
+    "tokenDevices",
+    "tokenSelectAll",
+    "暂无已注册设备，请先在上方添加设备",
+    "tokenSelectedCount"
+  );
+}
+
+function renderWifiBatchDevices() {
+  renderDeviceChecklist(
+    "wifiBatchDevices",
+    "wifiBatchAll",
+    "暂无路由器，请先在“接入”菜单添加设备并注册",
+    "wifiBatchSelectedCount"
+  );
+}
+
+function updateWifiBatchVisibility() {
+  const panel = $("wifiBatchPanel");
+  if (!panel) return;
+  const show = isAllMode();
+  panel.classList.toggle("hidden", !show);
+  if (show) renderWifiBatchDevices();
+}
+
 function renderAccessInfo() {
   const allMode = isAllMode();
   const d = currentDevice();
   const status = $("quickStatus");
   const saveBtn = $("quickSaveBtn");
+  const deleteBtn = $("deleteDeviceBtn");
   const probeBtn = $("probeBtn");
   const connectBtn = $("connectBtn");
   if (saveBtn) saveBtn.disabled = allMode;
+  if (deleteBtn) deleteBtn.disabled = allMode || !d.id;
   [probeBtn, connectBtn].forEach((el) => {
     if (el) el.disabled = allMode;
   });
@@ -253,6 +287,8 @@ async function loadDevices() {
   populateAccessForm(false);
   renderUpdateDevices();
   renderAppInstallDevices();
+  renderTokenDevices();
+  renderWifiBatchDevices();
 }
 
 function currentDevice() {
@@ -470,6 +506,88 @@ function renderPortStatus(d) {
   box.innerHTML = `<div class="port-title">物理网口 <span class="muted">${physical.length} 个 · 已连接 ${upCount} 个</span></div><div class="port-row">${chips}</div>`;
 }
 
+function renderUSBWANOverview(d) {
+  const panel = $("usbWanPanel");
+  const box = $("usbWanInfo");
+  const badge = $("usbWanBadge");
+  if (!panel || !box) return;
+  const usbCfg = d.usb_wan || {};
+  const features = d.features || {};
+  const supported = usbCfg.supported === true || features.usb_wan_supported === true;
+  panel.classList.toggle("hidden", !supported);
+  if (!supported) return;
+  const ports = Array.isArray(d.ports) ? d.ports : [];
+  const port = ports.find((p) => String(p.kind || "").toLowerCase() === "usb_wan")
+    || ports.find((p) => p.name === (usbCfg.ifname || "usb0"));
+  if (!port) {
+    if (badge) {
+      badge.textContent = "未接入";
+      badge.className = "badge";
+    }
+    box.innerHTML = kv({}, [
+      ["驱动", () => "kmod-usb-net-rndis 已安装"],
+      ["目标接口", () => escapeHtml(usbCfg.ifname || "usb0")],
+      ["状态", () => "未检测到 USB 网卡（插入 RNDIS 设备后显示速率与流量）"],
+    ]);
+    return;
+  }
+  const up = port.carrier === true || port.link === "up";
+  if (badge) {
+    badge.textContent = up ? "已连接" : "未连接";
+    badge.className = up ? "badge ok" : "badge err";
+  }
+  box.innerHTML = kv(port, [
+    ["状态", "link", (v, p) => escapeHtml((p.carrier === true || v === "up") ? "已连接" : "未连接")],
+    ["接口 / 设备", "name", (v) => escapeHtml(`USB_WAN · ${v || "usb0"}`)],
+    ["协商速率", "speed_mbps", (v) => escapeHtml(v ? `${v} Mbps${port.duplex ? ` / ${port.duplex}` : ""}` : "未报告")],
+    ["MAC", "mac"],
+    ["IPv4", "ipv4", (v) => escapeHtml(v || "-")],
+    ["实时速率", "rx_rate_bps", (v, p) => escapeHtml(`↓ ${formatRate(p.rx_rate_bps)} / ↑ ${formatRate(p.tx_rate_bps)}`)],
+    ["累计流量", "rx_bytes", (v, p) => escapeHtml(`↓ ${formatBytes(p.rx_bytes)} / ↑ ${formatBytes(p.tx_bytes)}`)],
+    ["驱动", () => escapeHtml(usbCfg.driver || "rndis_host（kmod-usb-net-rndis）")],
+  ]);
+}
+
+function renderFeaturesOverview(d) {
+  const panel = $("featuresPanel");
+  const box = $("featuresInfo");
+  if (!panel || !box) return;
+  const f = d.features || {};
+  const rows = [];
+  if (f.flow_offloading_supported) {
+    rows.push(["快速转发引擎", "fastpath_engine", () => {
+      if (!f.flow_offloading_enabled) return escapeHtml("未启用");
+      const engine = String(f.fastpath_engine || "flow_offloading");
+      const labels = {
+        flow_offloading: "Flow offloading",
+        flow_offloading_hw: "Flow offloading（硬件加速）",
+        mediatek_hnat: "MediaTek HNAT",
+        fast_classifier: "Fast Classifier",
+        shortcut_fe_cm: "Shortcut-FE",
+      };
+      return escapeHtml(`${labels[engine] || engine} · 已启用`);
+    }]);
+  }
+  if (f.fullcone_supported) {
+    rows.push(["全锥形 NAT", "fullcone_name", () => {
+      if (Number(f.fullcone_mode) === 2) return escapeHtml("Boardcom Fullcone · 已启用");
+      if (Number(f.fullcone_mode) === 1) return escapeHtml("xt_FULLCONENAT · 已启用");
+      return escapeHtml("未启用");
+    }]);
+  }
+  if (f.reno_supported || f.tcp_congestion_control) {
+    rows.push(["TCP 拥塞控制", "tcp_congestion_control", () => {
+      const cur = String(f.tcp_congestion_control || "").trim().toUpperCase();
+      let text = cur || "-";
+      if (f.reno_supported && cur !== "RENO") text += " · RENO 可用";
+      return escapeHtml(text);
+    }]);
+  }
+  panel.classList.toggle("hidden", rows.length === 0);
+  if (!rows.length) return;
+  box.innerHTML = kv(f, rows);
+}
+
 function renderOverview() {
   const d = data();
   if (!d) return;
@@ -565,6 +683,8 @@ function renderOverview() {
   ]);
 
   renderPortStatus(d);
+  renderUSBWANOverview(d);
+  renderFeaturesOverview(d);
 
   const hnatBadge = $("hnatBadge");
   if (!hnat.supported) {
@@ -594,17 +714,31 @@ function renderOverview() {
   }
 
   const wan = d.wan || {};
-  $("wanInfo").innerHTML = kv(wan, [
+  const upstreamIp = String(wan.gateway || "").trim();
+  const devices = Array.isArray(state.devices) ? state.devices : [];
+  const upstream = upstreamIp ? devices.find((item) => {
+    const gw = String(item.gateway_ip || "").trim();
+    if (gw === upstreamIp) return true;
+    const base = String(item.base_url || "");
+    return base.includes(`//${upstreamIp}:`) || base.includes(`//${upstreamIp}/`);
+  }) : null;
+  const wanRows = [
     ["状态", "status"],
     ["互联网", "internet", (v) => v ? `<span class="signal-good">正常</span>` : `<span class="signal-bad">异常</span>`],
     ["协议", "proto"],
     ["WAN IP", "ip"],
     ["网关", "gateway"],
+  ];
+  if (upstream && upstreamIp) {
+    wanRows.push(["上级设备", "gateway", () => escapeHtml(`${upstream.name || upstream.hostname || "上级路由器"} ${upstreamIp}`)]);
+  }
+  wanRows.push(
     ["DNS", "dns", (v) => escapeHtml(Array.isArray(v) && v.length ? v.join(", ") : "-")],
     ["接口设备", "device"],
     ["运行时长", "uptime_sec", fmtUptime],
     ["备注", "note"],
-  ]);
+  );
+  $("wanInfo").innerHTML = kv(wan, wanRows);
 }
 
 function renderPorts() {
@@ -619,7 +753,7 @@ function renderPorts() {
     $("portsBody").innerHTML = `<tr><td colspan="9" class="empty">暂无网口数据</td></tr>`;
     return;
   }
-  const kindLabel = { lan: "LAN", wan: "WAN", cpu: "CPU 内部口", bridge: "网桥", wifi: "Wi-Fi" };
+  const kindLabel = { lan: "LAN", wan: "WAN", usb_wan: "USB_WAN", cpu: "CPU 内部口", bridge: "网桥", wifi: "Wi-Fi" };
   $("portsBody").innerHTML = ports.map((p) => {
     const up = p.carrier === true || p.link === "up";
     const speed = p.speed_mbps
@@ -664,11 +798,17 @@ function renderClients() {
       : "-";
     const mac = escapeHtml(c.mac || "");
     const ip = escapeHtml(c.ip || "");
+    const vendorText = c.mac_randomized
+      ? "随机 MAC（本地管理地址）"
+      : (c.vendor || c.vendor_display || "");
+    const identityHtml = c.recognized_name
+      ? `<div class="muted client-vendor">识别：${escapeHtml(c.recognized_name)}</div>`
+      : (vendorText ? `<div class="muted client-vendor">厂商：${escapeHtml(vendorText)}</div>` : "");
     const bindBtn = c.bound
       ? `<button type="button" class="btn small bind-btn bound" data-bind-mac="${mac}" data-bind-ip="${ip}" data-bound="1">已绑定 · 解绑</button>`
       : `<button type="button" class="btn small bind-btn" data-bind-mac="${mac}" data-bind-ip="${ip}" data-bound="0" ${c.ip ? "" : "disabled"}>绑定 IP</button>`;
     return `<tr>
-      <td>${escapeHtml(c.name || "未命名")}</td>
+      <td><div>${escapeHtml(c.name || "未命名")}</div>${identityHtml}</td>
       <td>${ip}</td>
       <td>${mac}</td>
       <td>${escapeHtml(c.connection || "-")}</td>
@@ -725,6 +865,7 @@ const WAN_MODE_LABELS = {
   dhcp: "DHCP 动态获取",
   ap: "AP（关闭 WAN 协议）",
   static: "Static IP 静态地址",
+  usb_wan: "USB_WAN（USB 网络共享）",
 };
 
 function updateWanModeFields() {
@@ -734,6 +875,7 @@ function updateWanModeFields() {
   $("wanPppoeFields").classList.toggle("hidden", mode !== "pppoe");
   $("wanStaticFields").classList.toggle("hidden", mode !== "static");
   $("wanApHint").classList.toggle("hidden", mode !== "ap");
+  if ($("wanUsbHint")) $("wanUsbHint").classList.toggle("hidden", mode !== "usb_wan");
 }
 
 function renderNetworkSummary(payload) {
@@ -758,6 +900,18 @@ function renderNetworkSummary(payload) {
   }
   const dnsList = Array.isArray(dns.servers) ? dns.servers : [];
   const dnsText = dnsList.length ? dnsList.join(", ") : "使用 WAN 自动 DNS";
+  const usb = payload.usb_wan || {};
+  let usbHtml = "";
+  if (usb.supported) {
+    const usbState = usb.configured ? (usb.auto ? "已启用" : "未启用") : "未配置";
+    const usbLink = usb.present ? (usb.link === "up" ? "已连接" : "未连接") : "未检测到接口";
+    usbHtml = `
+      <div class="network-item">
+        <span class="label">USB_WAN</span>
+        <strong>${escapeHtml(usb.ifname || "usb0")} · ${escapeHtml(usbState)}</strong>
+        <span class="sub">proto ${escapeHtml(usb.proto || "-")} · ${escapeHtml(usbLink)}${usb.driver ? ` · ${escapeHtml(usb.driver)}` : ""}</span>
+      </div>`;
+  }
   box.innerHTML = `
     <div class="network-summary">
       <div class="network-item">
@@ -785,6 +939,7 @@ function renderNetworkSummary(payload) {
         <strong>${escapeHtml(dnsText)}</strong>
         <span class="sub">${lan.dhcp_enabled ? "由 dnsmasq 下发给局域网终端" : "DHCP 已关闭，仅路由器自身使用"}</span>
       </div>
+      ${usbHtml}
     </div>`;
 }
 
@@ -795,7 +950,14 @@ function populateNetworkForm(payload) {
   const wan = payload.wan || {};
   const lan = payload.lan || {};
   const dns = payload.dns || {};
-  const modes = ["pppoe", "dhcp", "ap", "static"];
+  const usbSupported = Boolean((payload.usb_wan && payload.usb_wan.supported)
+    || (payload.features && payload.features.usb_wan_supported));
+  const usbOpt = $("wanUsbOption");
+  if (usbOpt) {
+    usbOpt.disabled = !usbSupported;
+    usbOpt.classList.toggle("hidden", !usbSupported);
+  }
+  const modes = usbSupported ? ["pppoe", "dhcp", "ap", "static", "usb_wan"] : ["pppoe", "dhcp", "ap", "static"];
   $("wanMode").value = modes.includes(wan.mode) ? wan.mode : "dhcp";
   $("wanUsername").value = wan.username || "";
   $("wanPassword").value = "";
@@ -881,7 +1043,9 @@ async function saveWanSettings(event) {
     }
   }
   const modeLabel = WAN_MODE_LABELS[mode] || mode;
-  const confirmText = `确认保存 WAN 设置（${modeLabel}）并重载网络？WAN 连接会短暂中断。`;
+  const confirmText = mode === "usb_wan"
+    ? "确认切换到 USB_WAN（usb0，DHCP）？将启用 USB_WAN、加入 WAN 防火墙区域并停用原以太网 WAN，网络会短暂中断。"
+    : `确认保存 WAN 设置（${modeLabel}）并重载网络？WAN 连接会短暂中断。`;
   if (!window.confirm(confirmText)) return;
   btn.disabled = true;
   status.textContent = "保存中...";
@@ -1029,6 +1193,7 @@ async function loadBackups() {
 
 function renderAll() {
   renderDeviceBadge();
+  updateWifiBatchVisibility();
   if (isAllMode()) {
     renderAggregate();
     renderAllModePlaceholders();
@@ -1121,7 +1286,11 @@ function switchTab(tab) {
     renderAccessInfo();
     populateAccessForm(false);
     renderUpdateDevices();
+    renderTokenDevices();
     loadConfig().catch(() => {});
+  }
+  if (tab === "wifi") {
+    updateWifiBatchVisibility();
   }
   if (tab === "apps") {
     loadPackages().catch((e) => showAlert(e.message));
@@ -1148,6 +1317,7 @@ async function quickAddDevice() {
     showAlert("连接密钥不能包含换行或竖线字符");
     return;
   }
+  const existingDevice = state.devices.find((d) => String(d.gateway_ip || "") === ip);
   const btn = $("quickAddBtn");
   btn.disabled = true;
   btn.textContent = "添加中...";
@@ -1157,7 +1327,7 @@ async function quickAddDevice() {
       method: "POST",
       body: JSON.stringify({
         devices: [{
-          name: `新路由-${ip}`,
+          name: existingDevice ? (existingDevice.name || `路由器-${ip}`) : `新路由-${ip}`,
           gateway_ip: ip,
           username: "root",
           password: key,
@@ -1184,7 +1354,38 @@ async function quickAddDevice() {
     } else {
       await loadState();
     }
-    showAlert(`设备已保存：${first.gateway_ip || ip}`, !!first.ok);
+    let bridgeNote = "";
+    if (targetId) {
+      const targetDevice = state.devices.find((d) => d.id === targetId);
+      if (!targetDevice || !targetDevice.has_token) {
+        bridgeNote = "；设备已注册，默认无 Token，请在下方“API Token 下发”点击“一键下发 API Token”";
+        status.textContent = "设备已注册，等待下发 API Token";
+        output.textContent = lines.concat(["", `Token 状态：${bridgeNote.replace(/^；/, "")}`]).join("\n");
+      } else {
+        status.textContent = "种子设备已保存，正在 Bridge 菊花链自动注册局域网设备...";
+        try {
+          const bridgePayload = await discoverBridgeForDevice(targetId, true);
+          state.bridgeDiscovered = bridgePayload;
+          const bridgeLines = formatBridgePayload(bridgePayload, true);
+          output.textContent = lines.concat(["", "Bridge 菊花链自动注册：", ...bridgeLines]).join("\n");
+          if ($("bridgeResult")) $("bridgeResult").textContent = bridgeLines.join("\n");
+          if ($("bridgeStatus")) {
+            $("bridgeStatus").textContent = `发现 ${bridgePayload.discovered ?? 0} 台，新增 ${bridgePayload.added ?? 0}，更新 ${bridgePayload.updated ?? 0}，失败 ${bridgePayload.failed ?? 0}`;
+          }
+          if ((bridgePayload.discovered ?? 0) > 0) {
+            await loadDevices();
+            await loadState();
+          }
+          bridgeNote = `；Bridge 新增 ${bridgePayload.added ?? 0} 台，更新 ${bridgePayload.updated ?? 0} 台`;
+        } catch (bridgeErr) {
+          const bridgeErrorLine = `Bridge 自动注册未完成：${bridgeErr.message}`;
+          output.textContent = lines.concat(["", bridgeErrorLine]).join("\n");
+          if ($("bridgeResult")) $("bridgeResult").textContent = bridgeErrorLine;
+          if ($("bridgeStatus")) $("bridgeStatus").textContent = "自动注册未完成";
+        }
+      }
+    }
+    showAlert(`设备已保存：${first.gateway_ip || ip}${bridgeNote}`, !!first.ok);
   } catch (err) {
     const detail = err.payload && err.payload.results
       ? `\n${err.payload.results.map((r) => `[失败] ${r.name || ""} ${r.gateway_ip || ""}：${r.error || "未知错误"}`).join("\n")}`
@@ -1195,6 +1396,151 @@ async function quickAddDevice() {
   } finally {
     btn.disabled = false;
     btn.textContent = "添加新设备";
+  }
+}
+
+async function discoverBridgeForDevice(deviceId, autoRegister) {
+  return api("/api/devices/bridge-discover", {
+    method: "POST",
+    body: JSON.stringify({ device_id: deviceId, auto_register: !!autoRegister, max_depth: 3 }),
+  });
+}
+
+function formatBridgePayload(payload, autoRegister) {
+  const lines = [];
+  const seed = payload.seed || {};
+  const peers = payload.peers || [];
+  lines.push(`种子：${seed.name || seed.id || "-"} -> ${seed.base_url || "-"}`);
+  lines.push(`扫描网段：${(payload.scanned_subnets || []).join("、") || "-"}；发现其他设备 ${payload.discovered ?? peers.length} 台`);
+  if (!peers.length) {
+    lines.push("未发现其他使用同一 Token 的 WRT 插件设备。");
+  }
+  peers.forEach((p, idx) => {
+    const existingText = p.existing ? `已存在（${p.existing_name || p.existing_id || "-"}）` : "新设备";
+    lines.push(`${idx + 1}. ${p.name || p.hostname || "-"} · ${p.gateway_ip || p.lan_ip || "-"} · ${p.model || "WRT"} · ${p.arch || "-"} · 插件 ${p.agent_version || "-"} · ${existingText}`);
+  });
+  if (autoRegister) {
+    const results = payload.results || [];
+    lines.push(`自动注册结果：新增 ${payload.added ?? 0} 台，更新 ${payload.updated ?? 0} 台，失败 ${payload.failed ?? 0} 台（共享同一 Token）`);
+    results.forEach((r) => {
+      lines.push(r.ok
+        ? `[${r.action === "added" ? "新增" : "更新"}] ${r.name || r.gateway_ip} -> ${r.gateway_ip || "-"}（${r.id || "-"}）`
+        : `[失败] ${r.name || r.gateway_ip || "-"}：${r.error || "未知错误"}`);
+    });
+  } else if (peers.length) {
+    lines.push("点击“全部添加”可把以上设备按共享 Token 注册到 NAS 管理端。");
+  }
+  if ((payload.errors || []).length) {
+    lines.push("部分节点扫描失败：");
+    payload.errors.forEach((item) => lines.push(`- ${item}`));
+  }
+  return lines;
+}
+
+async function ensureBridgeSeedDevice() {
+  const ip = String($("quickIp").value || "").trim();
+  const key = String($("quickKey").value || "");
+  if (!ip) {
+    throw new Error("请先在上方填写种子路由器 IP");
+  }
+  if (/[\r\n|]/.test(key)) {
+    throw new Error("连接密钥不能包含换行或竖线字符");
+  }
+  const existing = state.devices.find((d) => String(d.gateway_ip || "") === ip);
+  const payload = await api("/api/devices/batch", {
+    method: "POST",
+    body: JSON.stringify({
+      devices: [{
+        name: existing ? (existing.name || `路由器-${ip}`) : `路由-${ip}`,
+        gateway_ip: ip,
+        username: "root",
+        password: key,
+        api_token: "",
+      }],
+    }),
+  });
+  const first = (payload.results || [])[0] || {};
+  if (!first.ok) {
+    throw new Error(first.error || "保存种子路由器失败");
+  }
+  await loadDevices();
+  return first.id;
+}
+
+async function runBridgeAction(autoRegister) {
+  const btn = $(autoRegister ? "bridgeAddAllBtn" : "bridgeDiscoverBtn");
+  const status = $("bridgeStatus");
+  const output = $("bridgeResult");
+  if (!btn || !output) return;
+  btn.disabled = true;
+  const oldText = btn.textContent;
+  btn.textContent = autoRegister ? "注册中..." : "扫描中...";
+  status.textContent = autoRegister ? "正在菊花链发现并注册局域网设备..." : "正在扫描局域网设备...";
+  try {
+    const seedId = await ensureBridgeSeedDevice();
+    const payload = await discoverBridgeForDevice(seedId, autoRegister);
+    state.bridgeDiscovered = payload;
+    const lines = formatBridgePayload(payload, autoRegister);
+    output.textContent = lines.join("\n");
+    status.textContent = autoRegister
+      ? `发现 ${payload.discovered ?? 0} 台，新增 ${payload.added ?? 0}，更新 ${payload.updated ?? 0}，失败 ${payload.failed ?? 0}`
+      : `发现 ${payload.discovered ?? 0} 台设备`;
+    if (autoRegister) {
+      await loadDevices();
+      await loadState();
+      showAlert(`Bridge 完成：发现 ${payload.discovered ?? 0} 台，新增 ${payload.added ?? 0} 台，更新 ${payload.updated ?? 0} 台`, (payload.failed ?? 0) === 0);
+    } else {
+      showAlert(`Bridge 发现 ${payload.discovered ?? 0} 台设备`, true);
+    }
+  } catch (err) {
+    output.textContent = `Bridge 操作失败：${err.message}`;
+    status.textContent = "操作失败";
+    showAlert(`Bridge 操作失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+}
+
+async function deleteCurrentDevice() {
+  if (isAllMode()) {
+    showAlert("请先在顶部下拉菜单选择要删除的具体路由器");
+    return;
+  }
+  const d = currentDevice();
+  if (!d.id) {
+    showAlert("当前没有可删除的设备");
+    return;
+  }
+  const label = d.name || d.id;
+  if (!window.confirm(`确认从管理端删除设备“${label}”（${d.gateway_ip || d.base_url || d.id}）？\n仅移除管理端注册记录与本地保存的连接密钥/Token，不会修改路由器配置。`)) {
+    return;
+  }
+  const btn = $("deleteDeviceBtn");
+  const status = $("quickStatus");
+  const output = $("quickResult");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "删除中...";
+  }
+  if (status) status.textContent = `正在删除设备 ${label}...`;
+  try {
+    const payload = await api(`/api/devices/${encodeURIComponent(d.id)}`, { method: "DELETE" });
+    if (output) output.textContent = `已删除设备：${payload.name || label}（${payload.deleted || d.id}）`;
+    state.deviceId = null;
+    state.quickDirty = false;
+    await loadDevices();
+    await loadState();
+    showAlert(`设备已删除：${label}`, true);
+  } catch (err) {
+    if (output) output.textContent = `删除设备失败：${err.message}`;
+    if (status) status.textContent = "删除失败";
+    showAlert(`删除设备失败：${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "删除当前设备";
+    }
   }
 }
 
@@ -1376,6 +1722,120 @@ async function updatePlugins() {
   } finally {
     btn.disabled = false;
     btn.textContent = "一键更新选中设备";
+  }
+}
+
+async function issueTokens() {
+  const deviceIds = getCheckedIds("tokenDevices");
+  if (!deviceIds.length) {
+    showAlert("请至少勾选一台已注册路由器");
+    return;
+  }
+  const rotate = !!$("tokenRotate").checked;
+  const btn = $("issueTokenBtn");
+  const status = $("tokenStatus");
+  const output = $("tokenResult");
+  btn.disabled = true;
+  btn.textContent = "下发中...";
+  status.textContent = `共 ${deviceIds.length} 台，正在通过 SSH 写入 Token...`;
+  output.textContent = "正在下发 API Token，请稍候...";
+  try {
+    const payload = await api("/api/devices/issue-token", {
+      method: "POST",
+      body: JSON.stringify({ device_ids: deviceIds, rotate }),
+    });
+    const lines = [`Token 下发完成：成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`, ""];
+    for (const r of payload.results || []) {
+      if (r.ok) {
+        lines.push(`[成功] ${r.name || r.device_id}（${r.device_id}）：${r.token_masked || "******"} · ${r.rotated ? "新 Token" : "复用/下发已有 Token"} · 验证通过`);
+      } else {
+        lines.push(`[失败] ${r.name || r.device_id}（${r.device_id}）：${r.error || "未知错误"}`);
+        if (r.output) lines.push(String(r.output).trim());
+      }
+      lines.push("");
+    }
+    output.textContent = lines.join("\n");
+    status.textContent = `成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`;
+    await loadDevices();
+    await loadState().catch(() => {});
+    showAlert(`API Token 下发完成：成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`, (payload.failed ?? 0) === 0);
+  } catch (err) {
+    output.textContent = `API Token 下发失败：${err.message}`;
+    status.textContent = "下发失败";
+    showAlert(`API Token 下发失败：${err.message}`);
+    await loadState().catch(() => {});
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "一键下发 API Token";
+  }
+}
+
+function collectWifiBatchProfile(band, prefix) {
+  const enableEl = $(`wifiBatch${prefix}Enable`);
+  if (!enableEl || !enableEl.checked) return null;
+  const ssid = String($(`wifiBatch${prefix}Ssid`).value || "").trim();
+  const encryption = String($(`wifiBatch${prefix}Enc`).value || "psk2");
+  const key = String($(`wifiBatch${prefix}Key`).value || "");
+  if (!ssid) throw new Error(`${band} Wi-Fi 名称不能为空`);
+  if (new TextEncoder().encode(ssid).length > 32) throw new Error(`${band} Wi-Fi 名称不能超过 32 字节`);
+  if (encryption !== "none" && (key.length < 8 || key.length > 63)) {
+    throw new Error(`${band} Wi-Fi 密码长度必须在 8-63 个字符之间`);
+  }
+  return { band, ssid, encryption, key: encryption === "none" ? "" : key };
+}
+
+async function wifiBatchPush() {
+  const deviceIds = getCheckedIds("wifiBatchDevices");
+  if (!deviceIds.length) {
+    showAlert("请至少勾选一台路由器");
+    return;
+  }
+  let profiles;
+  try {
+    profiles = [collectWifiBatchProfile("2.4G", "24"), collectWifiBatchProfile("5G", "5")].filter(Boolean);
+  } catch (err) {
+    showAlert(err.message);
+    return;
+  }
+  if (!profiles.length) {
+    showAlert("请至少勾选并填写 2.4G 或 5G 一组 Wi-Fi 配置");
+    return;
+  }
+  const btn = $("wifiBatchBtn");
+  const status = $("wifiBatchStatus");
+  const output = $("wifiBatchResult");
+  btn.disabled = true;
+  btn.textContent = "下发中...";
+  status.textContent = `共 ${deviceIds.length} 台，正在下发 ${profiles.map((p) => p.band).join(" / ")} Wi-Fi 配置...`;
+  output.textContent = "正在写入路由器 wireless 配置并重载 Wi-Fi，请稍候...";
+  try {
+    const payload = await api("/api/devices/wifi-batch", {
+      method: "POST",
+      body: JSON.stringify({ device_ids: deviceIds, profiles }),
+    });
+    const lines = [`Wi-Fi 批量下发完成：成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`, ""];
+    for (const r of payload.results || []) {
+      lines.push(`${r.ok ? "[成功]" : "[失败]"} ${r.name || r.device_id}（${r.device_id}）${r.error ? "：" + r.error : ""}`);
+      for (const b of r.bands || []) {
+        const detail = b.ok
+          ? `名称 ${b.ssid} · 加密 ${b.encryption}`
+          : `名称 ${b.ssid} · 加密 ${b.encryption} · ${b.error || "失败"}`;
+        lines.push(`  - ${b.band}：${detail}`);
+      }
+      lines.push("");
+    }
+    output.textContent = lines.join("\n");
+    status.textContent = `成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`;
+    await loadDevices();
+    await loadState().catch(() => {});
+    showAlert(`Wi-Fi 批量下发完成：成功 ${payload.success ?? 0} 台，失败 ${payload.failed ?? 0} 台`, (payload.failed ?? 0) === 0);
+  } catch (err) {
+    output.textContent = `Wi-Fi 批量下发失败：${err.message}`;
+    status.textContent = "下发失败";
+    showAlert(`Wi-Fi 批量下发失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "一键批量下发 Wi-Fi";
   }
 }
 
@@ -1744,7 +2204,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("quickDeviceForm").addEventListener("submit", (e) => e.preventDefault());
   $("quickAddBtn").addEventListener("click", quickAddDevice);
   $("quickSaveBtn").addEventListener("click", quickSaveDevice);
+  $("deleteDeviceBtn").addEventListener("click", deleteCurrentDevice);
   $("quickTestBtn").addEventListener("click", quickTestDevices);
+  $("bridgeDiscoverBtn").addEventListener("click", () => runBridgeAction(false));
+  $("bridgeAddAllBtn").addEventListener("click", () => runBridgeAction(true));
 
   $("updateRepoInput").addEventListener("input", () => { state.repoDirty = true; });
   $("saveRepoBtn").addEventListener("click", saveUpdateRepo);
@@ -1756,6 +2219,24 @@ document.addEventListener("DOMContentLoaded", async () => {
     syncCheckAll("updateDevices", "updateSelectAll", "updateSelectedCount");
   });
   $("updateDevices").addEventListener("change", () => syncCheckAll("updateDevices", "updateSelectAll", "updateSelectedCount"));
+
+  $("issueTokenBtn").addEventListener("click", issueTokens);
+  $("tokenSelectAll").addEventListener("change", (e) => {
+    const box = $("tokenDevices");
+    if (!box) return;
+    box.querySelectorAll("input[type=checkbox]").forEach((el) => { el.checked = e.target.checked; });
+    syncCheckAll("tokenDevices", "tokenSelectAll", "tokenSelectedCount");
+  });
+  $("tokenDevices").addEventListener("change", () => syncCheckAll("tokenDevices", "tokenSelectAll", "tokenSelectedCount"));
+
+  $("wifiBatchBtn").addEventListener("click", wifiBatchPush);
+  $("wifiBatchAll").addEventListener("change", (e) => {
+    const box = $("wifiBatchDevices");
+    if (!box) return;
+    box.querySelectorAll("input[type=checkbox]").forEach((el) => { el.checked = e.target.checked; });
+    syncCheckAll("wifiBatchDevices", "wifiBatchAll", "wifiBatchSelectedCount");
+  });
+  $("wifiBatchDevices").addEventListener("change", () => syncCheckAll("wifiBatchDevices", "wifiBatchAll", "wifiBatchSelectedCount"));
 
   $("appInstallAll").addEventListener("change", (e) => {
     const box = $("appInstallDevices");

@@ -21,6 +21,11 @@ python -m app.main
 ## 目录
 
 - `app/`：后端（`main.py`、`config.py`、`adapters/openwrt.py` 等）
+- `app/assets/ieee_oui.tsv.gz`：内置 IEEE 官方 OUI 厂商库（MA-L/MA-M/MA-S/IAB），离线查询
+- `app/identify.py`：终端识别，主机名前缀规则优先（如 `trim*` → 飞牛 fnOS），MAC OUI 厂商库兜底
+- `app/bridge.py`：Bridge 菊花链发现（同 Token 插件节点递归扫描，同网段自动去重）与 NAS 自动注册
+- `scripts/update_oui.py`：从 IEEE 官方注册表更新内置 OUI 库
+- `scripts/test_bridge.py`、`scripts/test_bridge_register.py`：Bridge 发现与注册逻辑本地测试
 - `web/`：前端页面（总览、网口与流量、Wi-Fi 与操作、终端、事件、审计/备份/接入探测）
 - `packaging/fnos/`：fnOS 应用清单、启动脚本 `cmd/main`、图标配置等
 - `packaging/build-staging.ps1`：组装源码包
@@ -41,3 +46,12 @@ curl -s 'http://127.0.0.1:8891/api/state?device_id=qwrt-360t7'
 ```
 
 `/api/devices` 中应显示 `has_token: true` 且 `last_status: "online"`。
+
+## 更新内置 OUI 厂商库
+
+```powershell
+cd D:\iot\openwrt-manager\nas-app
+python scripts\update_oui.py
+```
+
+脚本会从 `standards-oui.ieee.org` 下载官方 CSV 并重建 `app/assets/ieee_oui.tsv.gz`。终端数据中会附带 `vendor`、`vendor_display`、`mac_randomized` 字段；随机/本地管理 MAC 不查询厂商，单独标注“随机 MAC”。

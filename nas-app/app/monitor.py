@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import logging
+import re
 import threading
 import time
 from typing import Any
 
 from .adapters import AdapterError
+from .config import update_device_record
 from .storage import Store, now_iso
 
 EVENT_COOLDOWN_SEC = 1800
+GENERIC_DEVICE_NAME_RE = re.compile(
+    r"^(?:新路由|路由器|router)(?:[-_]?\d{1,3}(?:\.\d{1,3}){3})?$", re.IGNORECASE
+)
+logger = logging.getLogger("opmanager")
 
 
 class Monitor:
@@ -93,6 +100,9 @@ class Monitor:
             self._record_poll_error(device_id, exc)
             raise
 
+        if isinstance(data, dict):
+            self._sync_device_name(device_id, data)
+
         snapshot = {
             "ts": now_iso(),
             "device_id": device_id,
@@ -141,6 +151,38 @@ class Monitor:
         self.store.save_state(f"latest-{device_id}", snapshot)
         self._detect_events(device_id, data)
         return snapshot
+
+    @staticmethod
+    def _is_generic_name(name: str) -> bool:
+        value = str(name or "").strip()
+        return not value or bool(GENERIC_DEVICE_NAME_RE.match(value))
+
+    def _sync_device_name(self, device_id: str, data: dict[str, Any]) -> None:
+        """把页面默认生成的“新路由-IP”等通用名同步为路由器上报的型号/主机名。"""
+        device_data = data.get("device") if isinstance(data.get("device"), dict) else {}
+        candidate = str(device_data.get("model") or device_data.get("hostname") or "").strip()[:64]
+        if not candidate:
+            return
+        target = next(
+            (d for d in self.config.get("devices", []) if str(d.get("id")) == device_id),
+            None,
+        )
+        if target is None:
+            return
+        current = str(target.get("name") or "").strip()
+        if current == candidate or not self._is_generic_name(current):
+            return
+        try:
+            update_device_record(device_id, {"name": candidate})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("同步设备名称失败 %s: %s", device_id, exc)
+            return
+        target["name"] = candidate
+        adapter = self.adapters.get(device_id)
+        if hasattr(adapter, "name"):
+            adapter.name = candidate
+        device_data["name"] = candidate
+        logger.info("设备名称已同步：%s %s -> %s", device_id, current or "(空)", candidate)
 
     def latest(self, device_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:

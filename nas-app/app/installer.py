@@ -98,6 +98,120 @@ def _extract_section(text: str, name: str) -> str:
     return part.strip()
 
 
+def read_plugin_token(host: str, username: str, password: str) -> str:
+    """通过 SSH 读取路由器插件配置中的 token（用于接入已有插件时启用 Bridge/巡检）。"""
+    remote = "cat /etc/config/openwrt_manager 2>/dev/null || true"
+    out, _err, _combined = _ssh_or_error(
+        host, username, password, remote, timeout=20, action="读取路由器插件配置"
+    )
+    for line in out.splitlines():
+        match = re.match(r"^\s*option\s+token\s+(.+?)\s*$", line)
+        if not match:
+            continue
+        value = match.group(1).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        value = value.strip()
+        if value:
+            return value
+    return ""
+
+
+def http_register_plugin_token(base_url: str, token: str, current_token: str = "") -> dict[str, Any]:
+    """通过插件 HTTP 注册接口下发 Token（默认无 Token 时开放，轮换需携带当前 Token）。"""
+    token = validate_plugin_token(token)
+    base = str(base_url or "").strip().rstrip("/")
+    if not base:
+        raise InstallError("设备缺少插件地址 base_url", code="register_invalid_url")
+    url = base + "/api/v1/register"
+    payload = json.dumps({"token": token}, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"}
+    if current_token:
+        headers["X-Agent-Token"] = str(current_token)
+    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode("utf-8", "replace")
+            obj = json.loads(body or "{}")
+            if not isinstance(obj, dict) or not obj.get("ok"):
+                raise InstallError("路由器插件注册接口返回失败", code="register_failed", output=body)
+            return obj
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        code = ""
+        msg = raw
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                code = str(obj.get("code") or "")
+                msg = str(obj.get("error") or raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            pass
+        if exc.code == 404:
+            raise InstallError("路由器插件版本过旧，不支持 HTTP 注册接口", code="register_unsupported", output=raw) from exc
+        if exc.code == 409:
+            raise InstallError("路由器插件已存在不同的 Token，需要当前 Token 才能轮换或请使用 SSH 下发", code="register_conflict", output=raw) from exc
+        if exc.code in (401, 403):
+            raise InstallError(f"路由器插件拒绝 Token 轮换（HTTP {exc.code}，{code or 'unauthorized'}）：{msg}", code="register_unauthorized", output=raw) from exc
+        raise InstallError(f"路由器插件注册接口失败（HTTP {exc.code}）：{msg}", code="register_failed", output=raw) from exc
+    except urllib.error.URLError as exc:
+        raise InstallError(f"无法连接路由器插件 {base}：{exc.reason}", code="register_unreachable") from exc
+    except (TimeoutError, OSError) as exc:
+        raise InstallError(f"连接路由器插件 {base} 超时或失败：{exc}", code="register_timeout") from exc
+
+
+def validate_plugin_token(token: str) -> str:
+    value = str(token or "").strip()
+    if not value:
+        raise InstallError("API Token 不能为空", code="token_empty")
+    if len(value) > 512:
+        raise InstallError("API Token 过长", code="token_invalid")
+    if any(ord(ch) < 0x21 or ord(ch) > 0x7e for ch in value):
+        raise InstallError("API Token 只能包含可打印 ASCII 字符且不能含空白", code="token_invalid")
+    return value
+
+
+def push_plugin_token(host: str, username: str, password: str, token: str) -> dict[str, Any]:
+    """把管理端生成的 API Token 下发到已注册路由器的插件配置并重启验证。"""
+    token = validate_plugin_token(token)
+    quoted_token = shlex.quote(token)
+    lines = [
+        "set -e",
+        "CONF=/etc/config/openwrt_manager",
+        "if [ ! -x /usr/bin/openwrt-manager-agent ]; then echo 'plugin_not_installed'; exit 20; fi",
+        "if [ ! -f \"$CONF\" ]; then echo 'config_missing'; exit 21; fi",
+        f"uci set openwrt_manager.main.token={quoted_token}",
+        "uci set openwrt_manager.main.enabled='1'",
+        "uci commit openwrt_manager",
+        "chmod 600 \"$CONF\" 2>/dev/null || true",
+        "/etc/init.d/openwrt_manager enable >/dev/null 2>&1 || true",
+        "/etc/init.d/openwrt_manager restart >/dev/null 2>&1 || /etc/init.d/openwrt_manager start >/dev/null 2>&1 || true",
+        "sleep 1",
+        "READ=$(uci -q get openwrt_manager.main.token 2>/dev/null || true)",
+        f"[ \"$READ\" = {quoted_token} ] || {{ echo \"token_readback_mismatch:$READ\"; exit 22; }}",
+        "echo 'token_applied'",
+    ]
+    cmd = "sh -c " + shlex.quote("\n".join(lines))
+    rc, out, err, combined = _run_ssh(host, username, password, cmd, timeout=45)
+    if rc != 0:
+        if rc == 20:
+            raise InstallError("路由器尚未安装 openwrt-manager 插件，无法下发 API Token", code="plugin_not_installed", output=combined)
+        if rc == 21:
+            raise InstallError("路由器缺少 /etc/config/openwrt_manager 配置，无法下发 API Token", code="config_missing", output=combined)
+        if rc == 22:
+            raise InstallError("API Token 写入路由器后回读不一致", code="token_verify_failed", output=combined)
+        if rc == 5:
+            raise InstallError("SSH 用户名或密码错误，请在接入配置中检查用户名和密码", code="ssh_auth_failed", output=combined)
+        if rc == 255:
+            raise InstallError(
+                f"无法通过 SSH 连接路由器 {username}@{host}:22，请确认路由器已开启 SSH 且 NAS 网络可达",
+                code="ssh_failed",
+                output=combined,
+            )
+        raise InstallError(f"下发 API Token 失败（rc={rc}）", code="token_push_failed", output=combined)
+    return {"ok": True, "output": combined.strip()}
+
+
 def detect_router(host: str, username: str, password: str) -> dict[str, str]:
     remote = (
         "echo __ARCH__; uname -m 2>/dev/null || true; "
@@ -109,13 +223,29 @@ def detect_router(host: str, username: str, password: str) -> dict[str, str]:
         host, username, password, remote, timeout=20, action="检测路由器环境"
     )
     arch_raw = _extract_section(combined, "ARCH").splitlines()[0].strip() if _extract_section(combined, "ARCH") else ""
+    release = _extract_section(combined, "REL")
+    distro_arch = ""
+    match_arch = re.search(r"^DISTRIB_ARCH=['\"]?([^'\"\s]+)", release, re.MULTILINE)
+    if match_arch:
+        distro_arch = match_arch.group(1).strip().lower()
     if arch_raw in {"aarch64", "arm64"}:
         arch = "arm64"
     elif arch_raw in {"armv7l", "armv7", "armv7a", "armv7-a"}:
         arch = "armv7"
+    elif distro_arch in {"mips_24kc", "mips_24kec"} or (
+        arch_raw in {"mips", "mips_24kc"} and distro_arch.startswith("mips_")
+        and not distro_arch.startswith("mipsel")
+    ):
+        # ath79/generic（如 ZBT WE826-Q / QCA9533，ImmortalWrt 21.02）使用 mips_24kc 大端。
+        arch = "mips_24kc"
+    elif distro_arch in {"mipsel_24kc", "mipsel_24kec"} or arch_raw in {"mipsel_24kc", "mipsel"} or (
+        arch_raw == "mips" and (distro_arch == "" or distro_arch.startswith("mipsel"))
+    ):
+        # ramips/MT7621 等目标使用 mipsel_24kc 小端。
+        arch = "mipsel_24kc"
     else:
         raise InstallError(
-            f"不支持的路由器架构：{arch_raw or '未知'}（当前支持 arm64 / armv7）",
+            f"不支持的路由器架构：{arch_raw or '未知'}（当前支持 arm64 / armv7 / mipsel_24kc / mips_24kc）",
             code="unsupported_arch",
             output=combined,
         )
@@ -126,10 +256,10 @@ def detect_router(host: str, username: str, password: str) -> dict[str, str]:
         package_manager = "apk"
     else:
         raise InstallError("未在路由器上找到 opkg 或 apk 包管理器", code="unsupported_pkg_manager", output=combined)
-    release = _extract_section(combined, "REL")
     installed_version = _extract_section(combined, "VER")
     return {
         "arch_raw": arch_raw,
+        "distro_arch": distro_arch,
         "arch": arch,
         "package_manager": package_manager,
         "release": release,
@@ -289,8 +419,15 @@ class RepoPackageResolver:
         return target, version
 
 
-def install_router_plugin(host: str, username: str, password: str, token: str,
+def install_router_plugin(host: str, username: str, password: str, token: str = "",
                           package_selector: Callable[[str, str], tuple[Path, str]] | None = None) -> dict[str, Any]:
+    """通过 SSH 安装/更新路由器插件。
+
+    默认不生成、不写入 API Token：全新安装时插件保持 token 为空，
+    待设备在 NAS 管理端注册后再由「一键下发 API Token」写入。
+    已存在配置里的 Token 保持不变，避免升级/重装破坏既有注册关系。
+    """
+    del token  # 兼容旧调用签名；安装阶段不再写 Token。
     logs: list[str] = []
     router = detect_router(host, username, password)
     logs.append(
@@ -369,9 +506,9 @@ def install_router_plugin(host: str, username: str, password: str, token: str,
         "fi",
         "uci set openwrt_manager.main.enabled='1'",
         "uci set openwrt_manager.main.listen='0.0.0.0:8898'",
-        f"uci set openwrt_manager.main.token={shlex.quote(token)}",
         "uci set openwrt_manager.main.allow_write='1'",
         "uci commit openwrt_manager",
+        "chmod 600 \"$CONF\" 2>/dev/null || true",
         "rm -f /etc/config/openwrt_manager-opkg",
         "/etc/init.d/openwrt_manager enable >/dev/null 2>&1 || true",
         "/etc/init.d/openwrt_manager restart",

@@ -31,7 +31,7 @@ LUCI = ROOT / "openwrt" / "luci-app-openwrt-manager"
 AGENT = ROOT / "agent"
 
 PKG_NAME = "luci-app-openwrt-manager"
-PKG_VERSION = "1.2.0"
+PKG_VERSION = "1.3.5"
 PKG_RELEASE = "1"
 MAINTAINER = "QWRT Manager <openwrt-manager@local>"
 DESCRIPTION = ("QWRT管理器路由插件：向飞牛 NAS 暴露 OpenWRT/QWRT 状态（路由器型号、处理器/SoC、系统版本、"
@@ -55,6 +55,27 @@ ARCHS = [
         "apk_arch": "aarch64_cortex-a53",
         "goarch": "arm64",
         "goarm": "",
+    },
+    {
+        # ramips/MT7621 等 OpenWrt 目标使用 mipsle_24kc 小端（GOARCH=mipsle）。
+        # QCA9533 在 ath79/generic 下使用 mips_24kc 大端，见下方独立目标。
+        "name": "mipsel_24kc",
+        "binary": BINARY + "-linux-mipsel",
+        "ipk_arch": "mipsel_24kc",
+        "apk_arch": "mipsel_24kc",
+        "goarch": "mipsle",
+        "goarm": "",
+        "gomips": "softfloat",
+    },
+    {
+        # ath79/generic（如 ZBT WE826-Q / QCA9533，ImmortalWrt 21.02）使用 mips_24kc 大端。
+        "name": "mips_24kc",
+        "binary": BINARY + "-linux-mips",
+        "ipk_arch": "mips_24kc",
+        "apk_arch": "mips_24kc",
+        "goarch": "mips",
+        "goarm": "",
+        "gomips": "softfloat",
     },
 ]
 
@@ -91,6 +112,8 @@ def build_go_binaries():
         e["GOARCH"] = a["goarch"]
         if a["goarm"]:
             e["GOARM"] = a["goarm"]
+        if a.get("gomips"):
+            e["GOMIPS"] = a["gomips"]
         cmd = [go, "build", "-trimpath", "-ldflags", "-s -w", "-o", str(out), "."]
         log("编译 %s：GOOS=linux GOARCH=%s" % (a["name"], a["goarch"]))
         subprocess.check_call(cmd, cwd=str(AGENT), env=e)
@@ -255,14 +278,6 @@ chmod 644 /etc/uci-defaults/95-luci-app-openwrt-manager 2>/dev/null
 chmod 644 /usr/lib/lua/luci/controller/openwrt_manager.lua /usr/lib/lua/luci/model/cbi/openwrt_manager.lua /usr/lib/lua/luci/view/openwrt_manager/status.htm 2>/dev/null
 if [ -f "$CONF" ]; then
 	chmod 600 "$CONF" 2>/dev/null
-	TOKEN="$(uci -q get openwrt_manager.main.token 2>/dev/null)"
-	if [ -z "$TOKEN" ]; then
-		TOKEN="$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)"
-		uci set openwrt_manager.main.token="$TOKEN"
-		uci commit openwrt_manager
-		chmod 600 "$CONF" 2>/dev/null
-		echo "openwrt-manager-agent: generated access token: $TOKEN"
-	fi
 fi
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null
 if [ -z "$(uci -q get 'ucitrack.@openwrt_manager[0].init' 2>/dev/null)" ]; then

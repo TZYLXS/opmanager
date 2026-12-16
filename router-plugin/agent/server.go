@@ -69,12 +69,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"service": "openwrt-manager-agent",
-			"version": Version,
+			"ok":               true,
+			"service":          "openwrt-manager-agent",
+			"version":          Version,
+			"bridge":           true,
+			"token_configured": strings.TrimSpace(s.cfg.Token) != "",
 		})
 		return
-	case "/api/v1/status", "/api/v1/backup", "/api/v1/action", "/api/v1/version", "/api/v1/traffic", "/api/v1/packages", "/api/v1/packages/install", "/api/v1/network":
+	case "/api/v1/register":
+		s.handleRegister(w, r)
+		return
+	case "/api/v1/status", "/api/v1/backup", "/api/v1/action", "/api/v1/version", "/api/v1/traffic", "/api/v1/packages", "/api/v1/packages/install", "/api/v1/network", "/api/v1/bridge/identity", "/api/v1/bridge/peers":
 		// 以下均需鉴权
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "not_found", "error": "not found"})
@@ -107,6 +112,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.handlePackageInstall(w, r)
 	case "/api/v1/network":
 		s.handleNetwork(w, r)
+	case "/api/v1/bridge/identity":
+		s.handleBridgeIdentity(w, r)
+	case "/api/v1/bridge/peers":
+		s.handleBridgePeers(w, r)
 	case "/api/v1/backup":
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "code": "method_not_allowed", "error": "只支持 GET"})
@@ -122,21 +131,91 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.Token == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok":    false,
-			"code":  "token_not_configured",
-			"error": "插件尚未配置 token，请在路由器 /etc/config/openwrt_manager 中设置 token",
-		})
-		return false
-	}
+func requestToken(r *http.Request) string {
 	tok := strings.TrimSpace(r.Header.Get("X-Agent-Token"))
 	if tok == "" {
 		if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 			tok = strings.TrimSpace(auth[7:])
 		}
 	}
+	return tok
+}
+
+func validAgentToken(tok string) bool {
+	if len(tok) < 8 || len(tok) > 512 {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		if tok[i] < 0x21 || tok[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// handleRegister 处理默认无 Token 插件的首次注册，以及携带当前 Token 的轮换。
+// 已配置 Token 时未携带正确当前 Token 的请求会被拒绝。
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "code": "method_not_allowed", "error": "只支持 POST"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var req struct {
+		Token string `json:"token"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "bad_request", "error": "请求体不是合法 JSON: " + err.Error()})
+		return
+	}
+	tok := strings.TrimSpace(req.Token)
+	if !validAgentToken(tok) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "invalid_token", "error": "Token 长度需为 8-512 且仅包含可打印 ASCII 字符（不含空白）"})
+		return
+	}
+	current := strings.TrimSpace(s.cfg.Token)
+	if current != "" {
+		given := requestToken(r)
+		if subtle.ConstantTimeCompare([]byte(given), []byte(current)) != 1 {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"code":  "already_registered",
+				"error": "插件已配置 Token，首次注册接口已关闭；轮换需携带当前 Token",
+			})
+			return
+		}
+	}
+	if _, errOut, err := runCommand(4*time.Second, "uci", "set", "openwrt_manager.main.token="+tok); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "uci_set_failed", "error": "写入 Token 失败: " + err.Error() + " " + errOut})
+		return
+	}
+	if _, errOut, err := runCommand(4*time.Second, "uci", "commit", "openwrt_manager"); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "uci_commit_failed", "error": "提交配置失败: " + err.Error() + " " + errOut})
+		return
+	}
+	_, _, _ = runCommand(2*time.Second, "chmod", "600", "/etc/config/openwrt_manager")
+	s.cfg.Token = tok
+	logf("INFO", "API token registered from %s (rotate=%v)", r.RemoteAddr, current != "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"registered":       true,
+		"rotated":          current != "",
+		"token_configured": true,
+		"version":          Version,
+	})
+}
+
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
+	if s.cfg.Token == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":    false,
+			"code":  "token_not_configured",
+			"error": "插件尚未下发 Token，请在 NAS 管理端注册设备后点击“一键下发 API Token”",
+		})
+		return false
+	}
+	tok := requestToken(r)
 	if subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.Token)) != 1 {
 		logf("WARN", "unauthorized %s %s from %s", r.Method, r.URL.Path, r.RemoteAddr)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "code": "unauthorized", "error": "invalid token"})

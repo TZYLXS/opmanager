@@ -647,6 +647,9 @@ func formatSoCFromCompatible(compat string) string {
 
 func parseCPUModel(data string) string {
 	part := ""
+	cpuModel := ""
+	modelName := ""
+	systemType := ""
 	for _, line := range strings.Split(data, "\n") {
 		key, val, ok := strings.Cut(line, ":")
 		if !ok {
@@ -654,9 +657,34 @@ func parseCPUModel(data string) string {
 		}
 		k := strings.ToLower(strings.TrimSpace(key))
 		v := strings.TrimSpace(val)
-		if k == "cpu part" && part == "" {
-			part = strings.ToLower(v)
+		if v == "" {
+			continue
 		}
+		switch k {
+		case "cpu part":
+			if part == "" {
+				part = strings.ToLower(v)
+			}
+		case "cpu model":
+			if cpuModel == "" {
+				cpuModel = v
+			}
+		case "model name":
+			if modelName == "" {
+				modelName = v
+			}
+		case "system type":
+			if systemType == "" {
+				systemType = v
+			}
+		}
+	}
+	// MIPS（如 QCA9533 / ath79）：cpu model = MIPS 24Kc V7.4
+	if cpuModel != "" {
+		return cpuModel
+	}
+	if modelName != "" {
+		return modelName
 	}
 	names := map[string]string{
 		"0xd03": "Cortex-A53",
@@ -672,7 +700,13 @@ func parseCPUModel(data string) string {
 	if name, ok := names[part]; ok {
 		return "ARMv8 " + name
 	}
-	return "ARMv8 Processor"
+	if part != "" {
+		return "ARMv8 Processor"
+	}
+	if systemType != "" {
+		return systemType
+	}
+	return ""
 }
 
 func countCPUCores(cpuinfo string) int {

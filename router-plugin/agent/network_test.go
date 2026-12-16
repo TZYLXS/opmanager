@@ -95,6 +95,8 @@ func TestWANModeHelpers(t *testing.T) {
 		"static_ip": "static",
 		"static":    "static",
 		"staticip":  "static",
+		"USB_WAN":   "usb_wan",
+		"usb-wan":   "usb_wan",
 	}
 	for in, want := range cases {
 		if got := normalizeWANMode(in); got != want {

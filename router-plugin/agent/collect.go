@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -182,6 +183,15 @@ func collectSnapshot(cfg *Config) *Snapshot {
 	// ---------- WAN ----------
 	snap.WAN = collectWAN(ifaces)
 
+	// ---------- USB_WAN 与转发特性 ----------
+	netCfg, _ := loadUCIShow("network")
+	snap.USBWAN = readUSBWANConfig(netCfg)
+	snap.Features = collectNetFeatures(netCfg)
+	usbWANDevice := detectUSBWANPortDevice(netCfg, ifaces)
+	if usbWANDevice == "" && snap.USBWAN.Present {
+		usbWANDevice = snap.USBWAN.Ifname
+	}
+
 	// ---------- 内存 / 存储 / 连接数 ----------
 	mem := buildMemoryInfo(parseMeminfo(readFileString("/proc/meminfo")))
 	load := parseLoadavg(readFileString("/proc/loadavg"))
@@ -223,7 +233,8 @@ func collectSnapshot(cfg *Config) *Snapshot {
 	snap.Wifi = wifiList
 
 	// ---------- 端口与流量 ----------
-	snap.Ports = collectPorts(prevDev, curDev, dt, wifiList)
+	snap.Ports = collectPorts(prevDev, curDev, dt, wifiList, snap.WAN.Device, usbWANDevice)
+	snap.Ports = append(snap.Ports, collectSwitchPorts(snap.Ports)...)
 
 	// ---------- 终端列表 ----------
 	snap.Clients = collectClients(stations, lanIP)
@@ -261,17 +272,43 @@ func collectWAN(ifaces map[string]any) WANInfo {
 	if it, ok := ifaces["wan"]; ok {
 		chosen, _ = it.(map[string]any)
 		chosenName = "wan"
-	} else {
+	}
+	// 主 WAN 未启动或不可用时，回退到已启用的 USB_WAN / 其他 wan 接口（如 USB_WAN）。
+	if chosen == nil {
 		names := make([]string, 0, len(ifaces))
 		for n := range ifaces {
 			names = append(names, n)
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			if strings.HasPrefix(n, "wan") && n != "wan6" {
+			low := strings.ToLower(n)
+			if n != "wan" && low != "wan6" && strings.Contains(low, "wan") {
 				chosen, _ = ifaces[n].(map[string]any)
 				chosenName = n
 				break
+			}
+		}
+	} else {
+		ip, _, _, _, _, up, _ := extractInterfaceInfo(chosen)
+		if !up || ip == "" {
+			names := make([]string, 0, len(ifaces))
+			for n := range ifaces {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				low := strings.ToLower(n)
+				if n == "wan" || low == "wan6" || !strings.Contains(low, "wan") {
+					continue
+				}
+				if it, ok := ifaces[n].(map[string]any); ok {
+					cip, _, _, _, _, cup, _ := extractInterfaceInfo(it)
+					if cup && cip != "" {
+						chosen = it
+						chosenName = n
+						break
+					}
+				}
 			}
 		}
 	}
@@ -447,7 +484,7 @@ func collectWifi() ([]WifiInfo, []stationInfo) {
 	return wifiList, allStations
 }
 
-func collectPorts(prevDev, curDev map[string]netCounters, dt float64, wifiList []WifiInfo) []PortInfo {
+func collectPorts(prevDev, curDev map[string]netCounters, dt float64, wifiList []WifiInfo, wanDevice string, usbWANDevice string) []PortInfo {
 	ports := make([]PortInfo, 0)
 	wifiByIf := map[string]WifiInfo{}
 	for _, w := range wifiList {
@@ -455,6 +492,14 @@ func collectPorts(prevDev, curDev map[string]netCounters, dt float64, wifiList [
 	}
 
 	want := []string{"lan1", "lan2", "lan3", "wan", "eth0", "br-lan"}
+	// WAN 可能使用独立以太网口（如 ZBT WE826-Q 的 eth1），而不是名为 wan 的接口。
+	// 带 "." 的是交换机 VLAN 子接口，物理 WAN 口由 swconfig 端口映射负责，避免重复展示。
+	if wanDevice != "" && !strings.Contains(wanDevice, ".") {
+		want = append(want, wanDevice)
+	}
+	if usbWANDevice != "" {
+		want = append(want, usbWANDevice)
+	}
 	for _, w := range wifiList {
 		want = append(want, w.Ifname)
 	}
@@ -507,7 +552,21 @@ func collectPorts(prevDev, curDev map[string]netCounters, dt float64, wifiList [
 
 		kind := "other"
 		label := name
+		isUSBWAN := (usbWANDevice != "" && name == usbWANDevice) || isUSBNetName(name)
 		switch {
+		case isUSBWAN:
+			kind = "usb_wan"
+			if usbWANDevice != "" && name == usbWANDevice {
+				label = "USB_WAN"
+			} else {
+				label = "USB_WAN (" + name + ")"
+			}
+			if speedPtr == nil {
+				speedPtr = readUSBWANSpeed(name)
+			}
+		case wanDevice != "" && name == wanDevice:
+			kind = "wan"
+			label = "WAN"
 		case strings.HasPrefix(name, "lan"):
 			kind = "lan"
 			label = strings.ToUpper(name)
@@ -556,6 +615,89 @@ func collectPorts(prevDev, curDev map[string]netCounters, dt float64, wifiList [
 		ports = append(ports, p)
 	}
 	return ports
+}
+
+// parseBridgeMACs 解析 `brctl showmacs br-lan`，返回 MAC -> 网桥端口号。
+func parseBridgeMACs(data string) map[string]int {
+	out := map[string]int{}
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		portNo, err := strconv.Atoi(fields[0])
+		if err != nil {
+			continue
+		}
+		if fields[2] != "no" {
+			continue
+		}
+		mac := normalizeMAC(fields[1])
+		if mac == "" {
+			continue
+		}
+		out[mac] = portNo
+	}
+	return out
+}
+
+func isWiredBridgePort(name string) bool {
+	return strings.HasPrefix(name, "lan") || strings.HasPrefix(name, "eth")
+}
+
+// collectWiredPortInfo 将网桥 MAC 表映射到物理 LAN 网口，并读取各网口协商速率。
+func collectWiredPortInfo() (map[string]string, map[string]int) {
+	portNoToIf := map[int]string{}
+	portSpeed := map[string]int{}
+	paths, _ := filepath.Glob("/sys/class/net/br-lan/brif/*/port_no")
+	for _, path := range paths {
+		ifname := filepath.Base(filepath.Dir(path))
+		if !isWiredBridgePort(ifname) {
+			continue
+		}
+		raw := strings.TrimSpace(readFileString(path))
+		portNo, err := strconv.ParseInt(raw, 0, 32)
+		if err != nil {
+			continue
+		}
+		portNoToIf[int(portNo)] = ifname
+		if speed, ok := readIntFile("/sys/class/net/" + ifname + "/speed"); ok && speed > 0 {
+			portSpeed[ifname] = speed
+		}
+	}
+	macToPort := map[string]string{}
+	out, _, err := runCommand(1500*time.Millisecond, "brctl", "showmacs", "br-lan")
+	if err == nil && out != "" {
+		for mac, portNo := range parseBridgeMACs(out) {
+			if name := portNoToIf[portNo]; name != "" {
+				macToPort[mac] = name
+			}
+		}
+	}
+	// swconfig 交换机设备（如 QCA9533）的终端挂接端口与协商速率从 ARL 表补齐。
+	if swMacToPort, swPortSpeed := collectSwitchWiredMap(); len(swMacToPort) > 0 {
+		for mac, label := range swMacToPort {
+			macToPort[mac] = label
+		}
+		for label, speed := range swPortSpeed {
+			portSpeed[label] = speed
+		}
+	}
+	return macToPort, portSpeed
+}
+
+func soleActiveWiredPort(portSpeed map[string]int) string {
+	active := ""
+	for name, speed := range portSpeed {
+		if speed <= 0 || strings.TrimSpace(readFileString("/sys/class/net/"+name+"/carrier")) != "1" {
+			continue
+		}
+		if active != "" {
+			return ""
+		}
+		active = name
+	}
+	return active
 }
 
 func collectClients(stations []stationInfo, lanIP string) []ClientInfo {
@@ -607,6 +749,8 @@ func collectClients(stations []stationInfo, lanIP string) []ClientInfo {
 	}
 
 	// 完整 ARP 条目才视为活跃的有线终端；租约-only 的离线设备不再计入客户端列表。
+	wiredPortByMAC, wiredPortSpeed := collectWiredPortInfo()
+	fallbackWiredPort := soleActiveWiredPort(wiredPortSpeed)
 	for _, a := range parseARP(readFileString("/proc/net/arp")) {
 		if !a.Complete {
 			continue
@@ -626,11 +770,24 @@ func collectClients(stations []stationInfo, lanIP string) []ClientInfo {
 		c.Online = true
 		if _, isWifi := stationByMAC[mac]; !isWifi {
 			c.Wired = true
-			if c.Connection == "" {
-				c.Connection = "有线 (br-lan)"
+			port := wiredPortByMAC[mac]
+			if port == "" {
+				port = fallbackWiredPort
 			}
-			if c.Ifname == "" {
-				c.Ifname = a.Device
+			if port != "" {
+				c.Ifname = port
+				c.Connection = fmt.Sprintf("有线 (%s)", port)
+				if speed := wiredPortSpeed[port]; speed > 0 {
+					c.TxRateMbps = float64(speed)
+					c.RxRateMbps = float64(speed)
+				}
+			} else {
+				if c.Connection == "" {
+					c.Connection = "有线 (br-lan)"
+				}
+				if c.Ifname == "" {
+					c.Ifname = a.Device
+				}
 			}
 		}
 	}

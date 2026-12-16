@@ -19,6 +19,7 @@ type WANConfigInfo struct {
 	Ifname      string   `json:"ifname"`
 	Proto       string   `json:"proto"`
 	Mode        string   `json:"mode"`
+	Auto        bool     `json:"auto"`
 	Username    string   `json:"username"`
 	HasPassword bool     `json:"has_password"`
 	IPAddr      string   `json:"ipaddr"`
@@ -47,9 +48,11 @@ type DNSConfigInfo struct {
 }
 
 type NetworkConfigInfo struct {
-	WAN WANConfigInfo `json:"wan"`
-	LAN LANConfigInfo `json:"lan"`
-	DNS DNSConfigInfo `json:"dns"`
+	WAN      WANConfigInfo    `json:"wan"`
+	USBWAN   USBWANConfigInfo `json:"usb_wan"`
+	LAN      LANConfigInfo    `json:"lan"`
+	DNS      DNSConfigInfo    `json:"dns"`
+	Features NetFeatureInfo   `json:"features"`
 }
 
 // ---------- 读取配置 ----------
@@ -169,6 +172,8 @@ func normalizeWANMode(raw string) string {
 		return "ap"
 	case "static", "static_ip", "staticip":
 		return "static"
+	case "usb_wan", "usbwan", "usb":
+		return "usb_wan"
 	default:
 		return ""
 	}
@@ -184,6 +189,8 @@ func protoFromWANMode(mode string) string {
 		return "static"
 	case "ap":
 		return "none"
+	case "usb_wan":
+		return "dhcp"
 	default:
 		return ""
 	}
@@ -200,9 +207,11 @@ func readNetworkConfig() (*NetworkConfigInfo, error) {
 	}
 
 	info := &NetworkConfigInfo{}
+	info.Features = collectNetFeatures(netCfg)
+	info.USBWAN = readUSBWANConfig(netCfg)
 	// WAN
 	wanName, wanSec := findWANSection(netCfg)
-	wan := WANConfigInfo{Section: wanName, DNS: make([]string, 0)}
+	wan := WANConfigInfo{Section: wanName, DNS: make([]string, 0), Auto: uciAutoEnabled(wanSec)}
 	if wanSec != nil {
 		wan.Ifname = firstNonEmpty(wanSec.Opts["ifname"], wanSec.Opts["device"])
 		wan.Proto = strings.ToLower(strings.TrimSpace(wanSec.Opts["proto"]))
@@ -220,6 +229,36 @@ func readNetworkConfig() (*NetworkConfigInfo, error) {
 	} else {
 		wan.Proto = "none"
 		wan.Mode = "ap"
+	}
+	// 若 USB_WAN 已启用且主 WAN 已停用（auto=0），对外展示当前生效的 WAN 为 USB_WAN。
+	if info.USBWAN.Configured && info.USBWAN.Auto && !wan.Auto {
+		effective := WANConfigInfo{
+			Section: info.USBWAN.Section,
+			Ifname:  info.USBWAN.Ifname,
+			Proto:   info.USBWAN.Proto,
+			Mode:    "usb_wan",
+			Auto:    true,
+			DNS:     make([]string, 0),
+		}
+		if _, usbSec := findUSBWANSection(netCfg); usbSec != nil {
+			effective.IPAddr = usbSec.Opts["ipaddr"]
+			effective.Netmask = usbSec.Opts["netmask"]
+			effective.Gateway = usbSec.Opts["gateway"]
+		}
+		if out, _, err := runCommand(2*time.Second, "ubus", "call", "network.interface", "dump"); err == nil && out != "" {
+			if parsed, err := parseInterfaceDump([]byte(out)); err == nil {
+				if it, ok := parsed[info.USBWAN.Section].(map[string]any); ok {
+					ip, _, _, gw, _, _, _ := extractInterfaceInfo(it)
+					if ip != "" {
+						effective.IPAddr = ip
+					}
+					if gw != "" {
+						effective.Gateway = gw
+					}
+				}
+			}
+		}
+		wan = effective
 	}
 	info.WAN = wan
 
@@ -291,10 +330,12 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":  true,
-		"wan": info.WAN,
-		"lan": info.LAN,
-		"dns": info.DNS,
+		"ok":       true,
+		"wan":      info.WAN,
+		"usb_wan":  info.USBWAN,
+		"lan":      info.LAN,
+		"dns":      info.DNS,
+		"features": info.Features,
 	})
 }
 
@@ -537,6 +578,33 @@ func applyUCIChanges(configName string, changes []uciChange) error {
 	return nil
 }
 
+// ensureFirewallWANZoneMember 确保 firewall 的 wan 区域 network 列表包含指定接口。
+func ensureFirewallWANZoneMember(member string) (bool, error) {
+	fwCfg, err := loadUCIShow("firewall")
+	if err != nil {
+		return false, nil
+	}
+	for _, name := range fwCfg.Order {
+		sec := fwCfg.Secs[name]
+		if sec == nil || sec.Type != "zone" || strings.TrimSpace(sec.Opts["name"]) != "wan" {
+			continue
+		}
+		for _, item := range strings.Fields(sec.Opts["network"]) {
+			if item == member {
+				return false, nil
+			}
+		}
+		if _, errOut, err := runCommand(4*time.Second, "uci", "add_list", fmt.Sprintf("firewall.%s.network=%s", name, member)); err != nil {
+			return false, fmt.Errorf("%v %s", err, truncate(errOut, 120))
+		}
+		if _, errOut, err := runCommand(4*time.Second, "uci", "commit", "firewall"); err != nil {
+			return false, fmt.Errorf("%v %s", err, truncate(errOut, 120))
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 func reloadNetworkService() (int64, string, error) {
 	bin := lookPath("/etc/init.d/network")
 	if bin == "" {
@@ -562,7 +630,7 @@ func reloadNetworkService() (int64, string, error) {
 func actionSetWAN(req ActionRequest) (map[string]any, error) {
 	mode := normalizeWANMode(paramString(req.Params, "mode"))
 	if mode == "" {
-		return nil, httpErr(400, "invalid_mode", "WAN 模式必须是 pppoe / dhcp / ap / static")
+		return nil, httpErr(400, "invalid_mode", "WAN 模式必须是 pppoe / dhcp / ap / static / usb_wan")
 	}
 	proto := protoFromWANMode(mode)
 
@@ -571,6 +639,78 @@ func actionSetWAN(req ActionRequest) (map[string]any, error) {
 		return nil, httpErr(500, "uci_failed", err.Error())
 	}
 	wanName, wanSec := findWANSection(netCfg)
+	usbName, usbSec := findUSBWANSection(netCfg)
+
+	// USB_WAN 模式：启用 network.USB_WAN（usb0，DHCP），并停用原以太网 WAN。
+	if mode == "usb_wan" {
+		if !packageInstalled("kmod-usb-net-rndis") && !sysfsExists("/sys/class/net/usb0") {
+			return nil, httpErr(400, "usb_wan_unsupported", "路由器未安装 kmod-usb-net-rndis，无法启用 USB_WAN")
+		}
+		createUSB := usbSec == nil
+		if createUSB {
+			usbName = "USB_WAN"
+		}
+		var usbChanges []uciChange
+		appendUCIChange(&usbChanges, usbSec, usbName, "proto", "dhcp", false)
+		appendUCIChange(&usbChanges, usbSec, usbName, "device", "usb0", false)
+		if usbSec != nil && strings.TrimSpace(usbSec.Opts["ifname"]) != "" {
+			appendUCIDelete(&usbChanges, usbSec, usbName, "ifname", false)
+		}
+		if usbSec != nil && strings.TrimSpace(usbSec.Opts["disabled"]) != "" {
+			appendUCIDelete(&usbChanges, usbSec, usbName, "disabled", false)
+		}
+		appendUCIChange(&usbChanges, usbSec, usbName, "auto", "1", false)
+		if wanSec != nil && uciAutoEnabled(wanSec) {
+			appendUCIChange(&usbChanges, wanSec, wanName, "auto", "0", false)
+		}
+		result := map[string]any{
+			"mode":        "usb_wan",
+			"proto":       "dhcp",
+			"usb_section": usbName,
+			"usb_device":  "usb0",
+		}
+		planned := publicUCIChanges(usbChanges)
+		if req.DryRun {
+			return map[string]any{
+				"dry_run":     true,
+				"mode":        "usb_wan",
+				"proto":       "dhcp",
+				"changed":     len(usbChanges) > 0 || createUSB,
+				"planned":     planned,
+				"usb_section": usbName,
+			}, nil
+		}
+		if createUSB {
+			if _, errOut, err := runCommand(4*time.Second, "uci", "set", fmt.Sprintf("network.%s=interface", usbName)); err != nil {
+				return nil, httpErr(500, "uci_set_failed", fmt.Sprintf("创建 USB_WAN 接口失败: %v %s", err, truncate(errOut, 120)))
+			}
+		}
+		if err := applyUCIChanges("network", usbChanges); err != nil {
+			return nil, httpErr(500, "uci_set_failed", err.Error())
+		}
+		fwChanged, fwErr := ensureFirewallWANZoneMember(usbName)
+		took, out, err := reloadNetworkService()
+		if err != nil {
+			return nil, httpErr(500, "network_reload_failed", "配置已提交但 network reload 失败: "+err.Error()+"; 请检查 /etc/config/network")
+		}
+		if fwChanged {
+			_, _, _ = runCommand(15*time.Second, "/etc/init.d/firewall", "reload")
+		}
+		mergeMap(result, map[string]any{
+			"accepted":         true,
+			"changed":          true,
+			"reloaded":         true,
+			"firewall_changed": fwChanged,
+			"changes":          planned,
+			"took_ms":          took,
+			"output":           truncate(out, 200),
+		})
+		if fwErr != nil {
+			result["firewall_note"] = "WAN 防火墙区域自动加入 USB_WAN 失败：" + fwErr.Error()
+		}
+		return result, nil
+	}
+
 	createSection := wanSec == nil
 	if createSection {
 		wanName = "wan"
@@ -666,6 +806,14 @@ func actionSetWAN(req ActionRequest) (map[string]any, error) {
 		result["ipaddr"] = ipv4.String()
 		result["netmask"] = maskStringFromPrefix(sub.Prefix)
 		result["gateway"] = uint32ToIPv4(gw)
+	}
+
+	// 切回以太网 WAN 模式时恢复主 WAN，并停用 USB_WAN，避免双默认路由冲突。
+	if wanSec != nil && !uciAutoEnabled(wanSec) {
+		appendUCIChange(&changes, wanSec, wanName, "auto", "1", false)
+	}
+	if usbSec != nil && uciAutoEnabled(usbSec) {
+		appendUCIChange(&changes, usbSec, usbName, "auto", "0", false)
 	}
 
 	planned := publicUCIChanges(changes)

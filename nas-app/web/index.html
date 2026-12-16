@@ -73,6 +73,19 @@
           </div>
         </div>
         <div class="panel-grid two">
+          <div class="panel hidden" id="usbWanPanel">
+            <div class="panel-head">
+              <h2>USB_WAN</h2>
+              <span id="usbWanBadge" class="badge"></span>
+            </div>
+            <div id="usbWanInfo" class="kv"></div>
+          </div>
+          <div class="panel hidden" id="featuresPanel">
+            <div class="panel-head"><h2>转发与网络特性</h2></div>
+            <div id="featuresInfo" class="kv"></div>
+          </div>
+        </div>
+        <div class="panel-grid two">
           <div class="panel">
             <div class="panel-head">
               <h2>HNAT / PPE 使用率</h2>
@@ -173,6 +186,63 @@
           <p class="muted">WoL 魔包由路由器在 LAN 广播域发出；重载 Wi-Fi 会让无线客户端短暂断开。</p>
         </div>
       </div>
+      <div class="panel" id="wifiBatchPanel">
+        <div class="panel-head"><h2>批量下发 Wi-Fi（2.4G / 5G，AC 集中配置）</h2></div>
+        <div class="form-stack">
+          <div class="form-row">
+            <label class="check-item inline-check"><input type="checkbox" id="wifiBatch24Enable" checked><span>下发 2.4G</span></label>
+            <label>2.4G Wi-Fi 名称
+              <input id="wifiBatch24Ssid" maxlength="32" placeholder="例如 MyHome-2.4G">
+            </label>
+            <label>2.4G 密码
+              <input id="wifiBatch24Key" type="password" maxlength="63" autocomplete="new-password" placeholder="8-63 位，开放网络留空">
+            </label>
+            <label>2.4G 加密方式
+              <select id="wifiBatch24Enc">
+                <option value="psk2">WPA2-PSK</option>
+                <option value="sae-mixed">WPA2/WPA3 混合</option>
+                <option value="sae">WPA3-SAE</option>
+                <option value="psk-mixed">WPA/WPA2 混合</option>
+                <option value="psk">WPA-PSK</option>
+                <option value="none">无加密（开放）</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="check-item inline-check"><input type="checkbox" id="wifiBatch5Enable" checked><span>下发 5G</span></label>
+            <label>5G Wi-Fi 名称
+              <input id="wifiBatch5Ssid" maxlength="32" placeholder="例如 MyHome-5G">
+            </label>
+            <label>5G 密码
+              <input id="wifiBatch5Key" type="password" maxlength="63" autocomplete="new-password" placeholder="8-63 位，开放网络留空">
+            </label>
+            <label>5G 加密方式
+              <select id="wifiBatch5Enc">
+                <option value="psk2">WPA2-PSK</option>
+                <option value="sae-mixed">WPA2/WPA3 混合</option>
+                <option value="sae">WPA3-SAE</option>
+                <option value="psk-mixed">WPA/WPA2 混合</option>
+                <option value="psk">WPA-PSK</option>
+                <option value="none">无加密（开放）</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="check-toolbar">
+          <label class="check-item inline-check"><input type="checkbox" id="wifiBatchAll"><span>全选设备</span></label>
+          <span id="wifiBatchSelectedCount" class="muted"></span>
+        </div>
+        <div id="wifiBatchDevices" class="check-list"></div>
+        <div class="form-row">
+          <button type="button" id="wifiBatchBtn" class="btn primary">一键批量下发 Wi-Fi</button>
+          <span id="wifiBatchStatus" class="muted"></span>
+        </div>
+        <pre id="wifiBatchResult" class="code-block">尚未下发。</pre>
+        <p class="muted">
+          管理端充当部分 AC 职能：按勾选设备批量写入 2.4G/5G SSID、密码与加密方式，插件写入 UCI wireless 并执行 wifi reload。
+          设备需已注册并已一键下发 API Token；无 5G 射频的路由器会单独报告 5G 失败，不影响其 2.4G 下发。
+        </p>
+      </div>
     </section>
 
     <section class="view" data-view="network">
@@ -188,7 +258,7 @@
       </div>
       <div class="panel-grid two">
         <div class="panel">
-          <div class="panel-head"><h2>WAN / 上联设置</h2></div>
+          <div class="panel-head"><h2>WAN 设置</h2></div>
           <form id="wanForm" class="form-stack" autocomplete="off">
             <div class="form-row">
               <label>WAN 模式
@@ -197,6 +267,7 @@
                   <option value="dhcp">DHCP 动态获取</option>
                   <option value="ap">AP（关闭 WAN 协议）</option>
                   <option value="static">Static IP 静态地址</option>
+                  <option value="usb_wan" id="wanUsbOption" class="hidden">USB_WAN（USB 网络共享）</option>
                 </select>
               </label>
             </div>
@@ -230,6 +301,7 @@
               </div>
             </div>
             <div id="wanApHint" class="network-hint hidden">AP 模式会关闭 WAN 口上网协议（proto=none），设备作为无线 AP 使用；如需由上级路由分配地址，请在 LAN 设置中关闭 DHCP 并设置同网段 LAN 地址。</div>
+            <div id="wanUsbHint" class="network-hint hidden">USB_WAN 使用 usb0（RNDIS USB 网卡/手机共享网络）通过 DHCP 获取地址；保存后会自动启用 network.USB_WAN、加入 WAN 防火墙区域并停用原以太网 WAN 口。</div>
             <div class="form-row">
               <button type="submit" id="wanSaveBtn" class="btn primary">保存 WAN 设置</button>
               <span id="wanStatus" class="muted"></span>
@@ -290,7 +362,7 @@
           <table>
             <thead>
               <tr>
-                <th>名称</th><th>IP</th><th>MAC</th><th>接入方式</th>
+                <th>名称 / 厂商</th><th>IP</th><th>MAC</th><th>接入方式</th>
                 <th>信号</th><th>速率</th><th>累计流量</th><th>状态</th><th>操作</th>
               </tr>
             </thead>
@@ -407,14 +479,51 @@
           <div class="form-row">
             <button type="button" id="quickAddBtn" class="btn primary">添加新设备</button>
             <button type="button" id="quickSaveBtn" class="btn">保存</button>
-            <button type="button" id="quickTestBtn" class="btn">批量测试</button>
             <span id="quickStatus" class="muted"></span>
           </div>
         </form>
         <pre id="quickResult" class="code-block">尚未操作。</pre>
         <p class="muted">
-          “连接密钥”用于 SSH 登录路由器（默认用户名 root）以安装/更新插件；插件未安装时会在安装过程中自动生成 API Token 并写回 NAS。
-          “保存”更新当前顶部选中的路由器；“批量测试”测试全部已配置路由器以及上方填写的 IP。
+          “连接密钥”用于 SSH 登录路由器（默认用户名 root）以安装/更新插件。插件默认不带 API Token；新设备安装后保持无 Token，
+          先在管理端注册（添加/保存）设备，再在下方“API Token 下发”点击“一键下发 API Token”，由管理端通过插件注册接口或 SSH 写入路由器并验证。
+          点击“添加新设备”后会尝试通过 Bridge 菊花链发现局域网内同 Token 的其他 WRT 设备并自动注册。
+          “保存”更新当前顶部选中的路由器；批量测试与删除当前设备位于下方“API 一键下发”面板中。
+        </p>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>API 一键下发（注册后下发 Token / 批量测试 / 删除设备）</h2></div>
+        <div class="check-toolbar">
+          <label class="check-item inline-check"><input type="checkbox" id="tokenSelectAll"><span>全选设备</span></label>
+          <span id="tokenSelectedCount" class="muted"></span>
+        </div>
+        <div id="tokenDevices" class="check-list"></div>
+        <div class="form-row">
+          <label class="check-item inline-check"><input type="checkbox" id="tokenRotate"><span>轮换 Token（为所选设备重新生成并覆盖，未勾选时复用已有 Token / 为缺失设备生成共享 Token）</span></label>
+        </div>
+        <div class="form-row">
+          <button type="button" id="issueTokenBtn" class="btn primary">一键下发 API Token</button>
+          <button type="button" id="quickTestBtn" class="btn">批量测试</button>
+          <button type="button" id="deleteDeviceBtn" class="btn danger">删除当前设备</button>
+          <span id="tokenStatus" class="muted"></span>
+        </div>
+        <pre id="tokenResult" class="code-block">尚未下发。</pre>
+        <p class="muted">
+          仅对管理端已注册的设备生效：需在设备配置中保存连接密钥（SSH 密码）。下发时管理端生成或复用 Token，通过 SSH 写入
+          <code>/etc/config/openwrt_manager</code> 的 <code>option token</code>，重启插件并验证访问；同一批缺失 Token 的设备会共享同一个 Token 以兼容 Bridge 菊花链。
+        </p>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Bridge 菊花链</h2></div>
+        <div class="form-row">
+          <button type="button" id="bridgeDiscoverBtn" class="btn">发现局域网设备</button>
+          <button type="button" id="bridgeAddAllBtn" class="btn primary">全部添加</button>
+          <span id="bridgeStatus" class="muted"></span>
+        </div>
+        <pre id="bridgeResult" class="code-block">尚未发现。</pre>
+        <p class="muted">
+          使用上方填写的 IP 作为种子路由器（未添加时会先自动加入），通过插件 Bridge 接口扫描局域网并按菊花链递归发现其他 WRT 设备。
+          只有使用同一 Token 的插件节点会被识别；自动发现的设备会写入同一个共享 Token，连接密钥保留各设备已有配置（新设备可后续补充）。
+          “发现局域网设备”只预览清单，“全部添加”会把发现的设备全部注册到管理端。
         </p>
       </div>
       <div class="panel">
@@ -437,7 +546,7 @@
         </div>
         <pre id="updateResult" class="code-block">尚未更新。</pre>
         <p class="muted">
-          从配置仓库的最新 Release 下载匹配路由器架构与包管理器的插件包，通过 SSH 依次安装并验证；支持全选设备或单选设备。
+          优先使用 FPK 内置的完整路由器插件包（1.3.5 四架构 ipk/apk 八包），不依赖 GitHub；仅当内置包缺失时才尝试从更新源仓库下载。支持全选设备或单选设备。
         </p>
       </div>
       <div class="panel">

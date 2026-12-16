@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .oui import metadata as oui_metadata
 from .adapters import (
     AdapterError,
     AuthError,
@@ -29,23 +30,29 @@ from .adapters import (
 from .config import (
     LOG_DIR,
     WEB_DIR,
+    delete_device_record,
     gateway_host_from_base_url,
     load_config,
     normalize_base_url,
     password_env_name,
     public_device_config,
+    remove_device_env,
     token_env_name,
     update_device_env,
     update_device_record,
     update_config_settings,
     upsert_device_records,
 )
+from .bridge import BridgeError, discover_bridge
 from .installer import (
     InstallError,
     RepoPackageResolver,
     _package_path,
+    http_register_plugin_token,
     install_router_plugin,
     parse_repo_spec,
+    push_plugin_token,
+    read_plugin_token,
 )
 from .monitor import Monitor
 from .reports import TrafficReportManager
@@ -154,7 +161,12 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            self._json(200, {"ok": True, "version": __version__, "ts": now_iso()})
+            self._json(200, {
+                "ok": True,
+                "version": __version__,
+                "oui": oui_metadata(),
+                "ts": now_iso(),
+            })
             return
 
         if path == "/api/config":
@@ -247,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = adapter.get_network()
                 self._json(200, {"ok": True, "device_id": device_id,
                                  "wan": result.get("wan") or {},
+                                 "usb_wan": result.get("usb_wan") or {},
+                                 "features": result.get("features") or {},
                                  "lan": result.get("lan") or {},
                                  "dns": result.get("dns") or {}})
             except AuthError as exc:
@@ -309,6 +323,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/devices/batch-test":
             self._handle_batch_test(body)
             return
+        if path == "/api/devices/bridge-discover":
+            self._handle_bridge_discover(body)
+            return
         if path == "/api/settings/update-repo":
             self._handle_update_repo(body)
             return
@@ -317,6 +334,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/devices/update-plugin-batch":
             self._handle_update_plugin_batch(body)
+            return
+        if path == "/api/devices/issue-token":
+            self._handle_issue_token(body)
+            return
+        if path == "/api/devices/wifi-batch":
+            self._handle_wifi_batch(body)
             return
         if path == "/api/packages/install-batch":
             self._handle_package_install_batch(body)
@@ -377,6 +400,46 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json(404, {"ok": False, "error": f"未知路径: {path}"})
 
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "devices":
+            device_id = parts[2]
+            device = next(
+                (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
+                None,
+            )
+            if device is None:
+                self._json(404, {"ok": False, "error": "设备不存在"})
+                return
+            name = str(device.get("name") or device_id)
+            try:
+                delete_device_record(device_id)
+                remove_device_env([password_env_name(device_id), token_env_name(device_id)])
+            except Exception as exc:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": f"删除设备失败：{exc}"})
+                return
+            CONFIG["devices"] = [d for d in CONFIG.get("devices", []) if str(d.get("id", "")) != device_id]
+            ADAPTERS.pop(device_id, None)
+            os.environ.pop(password_env_name(device_id), None)
+            os.environ.pop(token_env_name(device_id), None)
+            try:
+                MONITOR.resume(device_id)
+            except Exception:  # noqa: BLE001
+                pass
+            STORE.append("audit", {
+                "device_id": device_id,
+                "action": "delete_device",
+                "params": {"device_id": device_id, "name": name},
+                "source": "web",
+                "status": "success",
+            })
+            logger.info("已删除设备 %s (%s)", device_id, name)
+            self._json(200, {"ok": True, "deleted": device_id, "name": name})
+            return
+        self._json(404, {"ok": False, "error": f"未知路径: {path}"})
+
     def _install_plugin_result(self, device_id: str, package_selector=None,
                                audit_action: str = "install_plugin") -> tuple[int, dict]:
         started = datetime.now()
@@ -399,24 +462,14 @@ class Handler(BaseHTTPRequestHandler):
             return 400, {"ok": False, "error": "请先在接入配置中填写并保存路由器网关 IP"}
 
         token = str(device.get("token") or "").strip()
-        token_generated = False
-        if not token:
-            token = secrets.token_urlsafe(24)
-            try:
-                update_device_env({token_env_name(device_id): token})
-            except Exception as exc:  # noqa: BLE001
-                return 500, {"ok": False, "error": f"生成并保存 API Token 失败：{exc}"}
-            device["token"] = token
-            os.environ[token_env_name(device_id)] = token
-            token_generated = True
-
         audit_record = {
             "device_id": device_id,
             "action": audit_action,
             "params": {
                 "username": username,
                 "host": host,
-                "token_generated": token_generated,
+                "token_configured": bool(token),
+                "token_issued": False,
             },
             "source": "web",
             "status": "started",
@@ -424,7 +477,7 @@ class Handler(BaseHTTPRequestHandler):
         MONITOR.pause(device_id)
         try:
             try:
-                result = install_router_plugin(host, username, password, token, package_selector=package_selector)
+                result = install_router_plugin(host, username, password, "", package_selector=package_selector)
                 audit_record["params"].update({
                     "arch": result.get("arch"),
                     "package_manager": result.get("package_manager"),
@@ -433,14 +486,28 @@ class Handler(BaseHTTPRequestHandler):
                 })
 
                 verify_error: Exception | None = None
+                verified = False
                 for _attempt in range(3):
                     try:
-                        ADAPTERS[device_id] = create_adapter(device)
-                        snap = MONITOR.poll_now(device_id)
-                        data = snap.get("data") or {}
+                        adapter = create_adapter(device)
+                        ADAPTERS[device_id] = adapter
+                        if token:
+                            snap = MONITOR.poll_now(device_id)
+                            data = snap.get("data") or {}
+                            result["agent_version"] = (data.get("agent") or {}).get("version")
+                            result["model"] = (data.get("device") or {}).get("model")
+                            result["verified_mode"] = "token_poll"
+                        else:
+                            probe = adapter.probe()
+                            result["agent_version"] = probe.get("version")
+                            result["model"] = ""
+                            result["verified_mode"] = "health"
                         result["verified"] = True
-                        result["agent_version"] = (data.get("agent") or {}).get("version")
-                        result["model"] = (data.get("device") or {}).get("model")
+                        result["token_configured"] = bool(token)
+                        result["token_issued"] = False
+                        if not token:
+                            result["token_note"] = "插件默认无 Token，已安装并等待注册后由管理端一键下发 API Token"
+                        verified = True
                         verify_error = None
                         break
                     except Exception as exc:  # noqa: BLE001
@@ -448,10 +515,12 @@ class Handler(BaseHTTPRequestHandler):
                         time.sleep(0.7)
                 if verify_error is not None:
                     raise InstallError(
-                        f"路由器插件已安装，但 NAS 巡检验证失败：{verify_error}",
+                        f"路由器插件已安装，但 NAS 验证失败：{verify_error}",
                         code="verify_failed",
                         output=str(result.get("log") or ""),
                     )
+                if not verified:
+                    raise InstallError("路由器插件已安装，但 NAS 验证失败", code="verify_failed")
 
                 audit_record.update({
                     "status": "success",
@@ -520,7 +589,8 @@ class Handler(BaseHTTPRequestHandler):
                 entry["result"] = {
                     k: res.get(k)
                     for k in ("arch", "package_manager", "package", "package_version",
-                              "verified", "agent_version", "model")
+                              "verified", "verified_mode", "agent_version", "model",
+                              "token_configured", "token_issued", "token_note")
                 }
                 entry["log"] = str(res.get("log") or "")[-3000:]
             else:
@@ -552,37 +622,343 @@ class Handler(BaseHTTPRequestHandler):
             "failed": failed,
         })
 
+    def _handle_issue_token(self, body: dict) -> None:
+        body = body or {}
+        wanted = body.get("device_ids")
+        ids = [str(i) for i in wanted if str(i)] if isinstance(wanted, list) else []
+        all_devices = list(CONFIG.get("devices", []))
+        if ids:
+            wanted_set = set(ids)
+            targets = [d for d in all_devices if str(d.get("id", "")) in wanted_set]
+        else:
+            targets = [d for d in all_devices if d.get("enabled", True)]
+        if not targets:
+            self._json(400, {"ok": False, "error": "没有可下发 Token 的已注册设备，请先添加设备"})
+            return
+
+        rotate_raw = body.get("rotate")
+        rotate = rotate_raw if isinstance(rotate_raw, bool) else str(rotate_raw or "").strip().lower() in {"1", "true", "yes", "on"}
+        existing_tokens = [str(d.get("token") or "").strip() for d in targets if str(d.get("token") or "").strip()]
+        # 未轮换时优先复用已有共享 Token；全新注册的一批设备共享同一个新 Token，兼容 Bridge 菊花链。
+        fallback_token = "" if rotate else (existing_tokens[0] if existing_tokens else "")
+        if rotate or not fallback_token:
+            fallback_token = secrets.token_urlsafe(24)
+
+        results: list[dict] = []
+        success = 0
+        failed = 0
+        for device in targets:
+            device_id = str(device.get("id", ""))
+            name = str(device.get("name") or device_id)
+            entry: dict[str, object] = {"device_id": device_id, "name": name}
+            try:
+                base_url = str(device.get("base_url") or "").strip()
+                host = gateway_host_from_base_url(base_url)
+                username = str(device.get("username") or "root").strip() or "root"
+                password = str(device.get("password") or "")
+                current = str(device.get("token") or "").strip()
+                token = fallback_token if (rotate or not current) else current
+                masked = token[:4] + "…" + token[-4:] if len(token) > 10 else "******"
+
+                # 情况 1：已有 Token 且不轮换，先验证是否仍可访问；可访问则无需重复下发/重启。
+                if current and not rotate:
+                    reuse_ok = False
+                    reuse_err = ""
+                    if device.get("enabled", True):
+                        try:
+                            adapter = create_adapter(device)
+                            if hasattr(adapter, "login"):
+                                adapter.login()
+                            ADAPTERS[device_id] = adapter
+                            try:
+                                MONITOR.poll_now(device_id)
+                            except Exception:  # noqa: BLE001
+                                pass
+                            reuse_ok = True
+                        except Exception as exc:  # noqa: BLE001
+                            reuse_err = str(exc)
+                    if reuse_ok:
+                        success += 1
+                        entry.update({
+                            "ok": True,
+                            "token_masked": masked,
+                            "rotated": False,
+                            "verified": True,
+                            "output": "already_configured",
+                        })
+                        results.append(entry)
+                        continue
+                    logger.info("设备 %s 现有 Token 验证未通过（%s），尝试重新下发", device_id, reuse_err or "未启用")
+
+                # 情况 2：优先走插件 HTTP 注册接口（默认无 Token 时开放；轮换携带当前 Token）；
+                # 失败时回退 SSH 写入 uci（兼容旧版插件或 HTTP 注册被拒的场景）。
+                output_text = ""
+                method = ""
+                http_err: InstallError | None = None
+                try:
+                    reg = http_register_plugin_token(base_url, token, current if current else "")
+                    method = "http"
+                    output_text = "http_register" + ("_rotated" if reg.get("rotated") else "")
+                except InstallError as exc:
+                    http_err = exc
+                    if not password.strip():
+                        raise InstallError(
+                            f"HTTP 注册失败（{exc}），且设备未配置连接密钥，无法回退 SSH 下发",
+                            code=exc.code,
+                            output=exc.output,
+                        ) from exc
+                    if not host:
+                        raise InstallError(
+                            f"HTTP 注册失败（{exc}），且设备缺少网关 IP，无法回退 SSH 下发",
+                            code=exc.code,
+                            output=exc.output,
+                        ) from exc
+                    logger.info("设备 %s HTTP 注册失败（%s），回退 SSH 下发", device_id, exc)
+                    push_result = push_plugin_token(host, username, password, token)
+                    method = "ssh"
+                    output_text = str(push_result.get("output") or "ssh_push")
+
+                try:
+                    update_device_env({token_env_name(device_id): token})
+                except Exception as exc:  # noqa: BLE001
+                    raise InstallError(f"Token 已写入路由器（{method}），但保存到 NAS 环境文件失败：{exc}", code="token_save_failed") from exc
+                os.environ[token_env_name(device_id)] = token
+                device["token"] = token
+                if device.get("enabled", True):
+                    ADAPTERS[device_id] = create_adapter(device)
+
+                verified = False
+                verify_error = ""
+                try:
+                    adapter = ADAPTERS.get(device_id) or create_adapter(device)
+                    if hasattr(adapter, "login"):
+                        adapter.login()
+                    verified = True
+                    try:
+                        MONITOR.poll_now(device_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                except Exception as exc:  # noqa: BLE001
+                    verify_error = str(exc)
+
+                entry.update({
+                    "ok": verified,
+                    "token_masked": masked,
+                    "rotated": bool(rotate or not current),
+                    "verified": verified,
+                    "method": method,
+                    "output": output_text[-1000:],
+                })
+                if verified:
+                    success += 1
+                else:
+                    failed += 1
+                    entry["error"] = f"Token 已下发但管理端验证失败：{verify_error}"
+            except InstallError as exc:
+                failed += 1
+                entry.update({"ok": False, "error": str(exc), "code": exc.code, "output": (exc.output or "")[-1500:]})
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("issue token error %s", device_id)
+                failed += 1
+                entry.update({"ok": False, "error": str(exc), "code": "error"})
+            results.append(entry)
+
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "issue_api_token",
+            "params": {
+                "device_ids": [r["device_id"] for r in results],
+                "rotate": rotate,
+                "success": success,
+                "failed": failed,
+            },
+            "source": "web",
+            "status": "success" if failed == 0 else ("partial" if success else "failed"),
+        })
+        self._json(200, {"ok": True, "results": results, "success": success, "failed": failed})
+
+    @staticmethod
+    def _validate_wifi_profiles(body: dict) -> list[dict[str, str]]:
+        allowed_enc = {"none", "psk", "psk2", "psk-mixed", "sae", "sae-mixed"}
+        enc_alias = {
+            "open": "none", "off": "none", "wpa2": "psk2", "wpa3": "sae",
+            "wpa2/wpa3": "sae-mixed", "wpa2+wpa3": "sae-mixed", "psk2+sae": "sae-mixed",
+        }
+        raw_profiles: list[tuple[str, dict]] = []
+        for key, band in (("wifi_24", "2.4G"), ("wifi_5", "5G")):
+            item = body.get(key)
+            if isinstance(item, dict) and item.get("enabled", True) is not False:
+                raw_profiles.append((band, item))
+        if isinstance(body.get("profiles"), list):
+            for item in body["profiles"]:
+                if isinstance(item, dict) and item.get("enabled", True) is not False:
+                    raw_profiles.append((str(item.get("band") or "").strip(), item))
+        if not raw_profiles:
+            raise ValueError("至少填写 2.4G 或 5G 一组 Wi-Fi 配置")
+
+        profiles: list[dict[str, str]] = []
+        seen_bands: set[str] = set()
+        for fallback_band, item in raw_profiles:
+            band = str(item.get("band") or fallback_band).strip().upper()
+            if band == "2.4G":
+                band = "2.4G"
+            elif band == "5G":
+                band = "5G"
+            else:
+                raise ValueError("频段仅支持 2.4G / 5G")
+            if band in seen_bands:
+                raise ValueError(f"频段 {band} 配置重复")
+            seen_bands.add(band)
+            ssid = str(item.get("ssid") or "").strip()
+            if not ssid:
+                raise ValueError(f"{band} Wi-Fi 名称不能为空")
+            if len(ssid) > 32 or len(ssid.encode("utf-8")) > 32:
+                raise ValueError(f"{band} Wi-Fi 名称不能超过 32 字节")
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in ssid):
+                raise ValueError(f"{band} Wi-Fi 名称不能包含控制字符")
+            raw_enc = str(item.get("encryption") or "psk2").strip().lower()
+            encryption = enc_alias.get(raw_enc, raw_enc)
+            if encryption not in allowed_enc:
+                raise ValueError(f"{band} 不支持的加密方式：{raw_enc}（可选 none/psk/psk2/psk-mixed/sae/sae-mixed）")
+            key = "" if item.get("key") is None else str(item.get("key"))
+            if encryption == "none":
+                key = ""
+            else:
+                if len(key) < 8 or len(key) > 63:
+                    raise ValueError(f"{band} Wi-Fi 密码长度必须在 8-63 个字符之间")
+                if any(ord(ch) < 32 or ord(ch) > 126 for ch in key):
+                    raise ValueError(f"{band} Wi-Fi 密码只能包含可打印 ASCII 字符")
+            profiles.append({"band": band, "ssid": ssid, "encryption": encryption, "key": key})
+        return profiles
+
+    def _handle_wifi_batch(self, body: dict) -> None:
+        body = body or {}
+        try:
+            profiles = self._validate_wifi_profiles(body)
+        except ValueError as exc:
+            self._json(400, {"ok": False, "error": str(exc)})
+            return
+        wanted = body.get("device_ids")
+        ids = [str(i) for i in wanted if str(i)] if isinstance(wanted, list) else []
+        devices = list(CONFIG.get("devices", []))
+        if ids:
+            wanted_set = set(ids)
+            targets = [d for d in devices if str(d.get("id", "")) in wanted_set and d.get("enabled", True)]
+        else:
+            targets = [d for d in devices if d.get("enabled", True)]
+        if not targets:
+            self._json(400, {"ok": False, "error": "没有可下发 Wi-Fi 配置的设备，请先勾选或添加已注册设备"})
+            return
+
+        results: list[dict] = []
+        success = 0
+        failed = 0
+        for device in targets:
+            device_id = str(device.get("id", ""))
+            name = str(device.get("name") or device_id)
+            entry: dict[str, object] = {"device_id": device_id, "name": name, "bands": []}
+            adapter = ADAPTERS.get(device_id)
+            if adapter is None and device.get("enabled", True):
+                try:
+                    adapter = create_adapter(device)
+                    ADAPTERS[device_id] = adapter
+                except Exception as exc:  # noqa: BLE001
+                    adapter = None
+                    entry["error"] = str(exc)
+            if adapter is None:
+                failed += 1
+                entry.update({"ok": False, "error": entry.get("error") or "设备适配器不可用"})
+                results.append(entry)
+                continue
+            if not str(device.get("token") or "").strip():
+                failed += 1
+                entry.update({"ok": False, "error": "设备尚未下发 API Token，请先在接入页一键下发 Token"})
+                results.append(entry)
+                continue
+
+            band_results: list[dict] = []
+            all_ok = True
+            for profile in profiles:
+                band_entry: dict[str, object] = {"band": profile["band"], "ssid": profile["ssid"], "encryption": profile["encryption"]}
+                params = {
+                    "band": profile["band"],
+                    "ssid": profile["ssid"],
+                    "encryption": profile["encryption"],
+                }
+                if profile["encryption"] != "none":
+                    params["key"] = profile["key"]
+                try:
+                    if hasattr(adapter, "set_wifi"):
+                        res = adapter.set_wifi(params)
+                    else:
+                        res = adapter.perform("set_wifi", params)
+                    band_entry["ok"] = True
+                    band_entry["result"] = self._summarize_result(res)
+                except Exception as exc:  # noqa: BLE001
+                    all_ok = False
+                    band_entry["ok"] = False
+                    band_entry["error"] = str(exc)
+                band_results.append(band_entry)
+            entry["bands"] = band_results
+            entry["ok"] = all_ok
+            if all_ok:
+                success += 1
+            else:
+                failed += 1
+                entry["error"] = "；".join(f"{b['band']}：{b.get('error')}" for b in band_results if not b.get("ok"))
+            results.append(entry)
+
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "wifi_batch_push",
+            "params": {
+                "device_ids": [r["device_id"] for r in results],
+                "profiles": [{"band": p["band"], "ssid": p["ssid"], "encryption": p["encryption"]} for p in profiles],
+                "success": success,
+                "failed": failed,
+            },
+            "source": "web",
+            "status": "success" if failed == 0 else ("partial" if success else "failed"),
+        })
+        self._json(200, {"ok": True, "results": results, "success": success, "failed": failed})
+
     def _handle_update_plugin_batch(self, body: dict) -> None:
         body = body or {}
         repo_raw = str(body.get("repo") or CONFIG.get("update_repo") or "").strip()
         try:
             repo = parse_repo_spec(repo_raw)
-            resolver = RepoPackageResolver(repo)
-            resolver._load_release()
         except InstallError as exc:
-            self._json(502, {"ok": False, "code": exc.code, "error": str(exc)})
-            return
-        except Exception as exc:  # noqa: BLE001
-            self._json(502, {"ok": False, "error": f"读取更新源失败：{exc}"})
-            return
+            repo = "TZYLXS/opmanager"
+        resolver_holder: dict[str, RepoPackageResolver | None] = {"resolver": None}
+
         def selector(arch: str, package_manager: str):
+            # 默认优先使用 FPK 内置的 router-packages（1.3.5 四架构 ipk/apk 八包齐全），不依赖 GitHub。
             try:
-                pkg, version = resolver.get(arch, package_manager)
-                return pkg, version, f"更新源 {repo} 已下载匹配插件包 {pkg.name}（版本 {version}）"
-            except InstallError as exc:
-                if exc.code in {"repo_download_failed", "repo_download_timeout", "repo_checksum_failed"}:
-                    pkg, version = _package_path(arch, package_manager)
+                pkg, version = _package_path(arch, package_manager)
+                return pkg, version, f"使用 NAS 应用内置插件包 {pkg.name}（版本 {version}）"
+            except InstallError as builtin_exc:
+                try:
+                    if resolver_holder["resolver"] is None:
+                        resolver = RepoPackageResolver(repo)
+                        resolver._load_release()
+                        resolver_holder["resolver"] = resolver
+                    pkg, version = resolver_holder["resolver"].get(arch, package_manager)
                     return pkg, version, (
-                        f"更新源 {repo} 下载失败（{exc}），已回退使用 NAS 应用内置插件包 "
+                        f"应用内置包不可用（{builtin_exc}），已从更新源 {repo} 下载匹配插件包 "
                         f"{pkg.name}（版本 {version}）"
                     )
-                raise
+                except InstallError as repo_exc:
+                    raise InstallError(
+                        f"应用内置插件包不可用（{builtin_exc}），更新源 {repo} 也不可用（{repo_exc}）",
+                        code=repo_exc.code,
+                        output=repo_exc.output,
+                    ) from repo_exc
 
         self._handle_batch_install(
             body,
             package_selector=selector,
             audit_action="update_plugin_batch",
-            extra_params={"repo": repo},
+            extra_params={"repo": repo, "source": "builtin_first"},
         )
 
     def _handle_update_repo(self, body: dict) -> None:
@@ -818,6 +1194,294 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(content)
+
+    def _bridge_ensure_token(self, device: dict) -> str:
+        """取得种子设备的插件 token；没有时尝试通过 SSH 读取路由器上的插件配置。"""
+        device_id = str(device.get("id", ""))
+        token = str(device.get("token") or "").strip()
+        if token:
+            return token
+        password = str(device.get("password") or "")
+        if not password.strip():
+            raise BridgeError(
+                "该设备缺少 API Token 且未配置连接密钥；请先填写连接密钥并保存，或先一键安装插件",
+                code="bridge_no_token",
+            )
+        host = gateway_host_from_base_url(str(device.get("base_url") or ""))
+        if not host:
+            raise BridgeError("设备缺少网关 IP，无法读取插件配置", code="bridge_invalid_url")
+        username = str(device.get("username") or "root").strip() or "root"
+        try:
+            token = read_plugin_token(host, username, password)
+        except InstallError as exc:
+            raise BridgeError(f"设备缺少 API Token，读取路由器插件配置失败：{exc}", code="bridge_token_read_failed") from exc
+        if not token:
+            raise BridgeError(
+                "路由器上未找到插件 token（/etc/config/openwrt_manager）。请先在接入页点击“一键下发 API Token”，或先一键安装插件并下发 Token",
+                code="bridge_no_token",
+            )
+        try:
+            update_device_env({token_env_name(device_id): token})
+        except Exception as exc:  # noqa: BLE001
+            raise BridgeError(f"保存 API Token 到设备环境文件失败：{exc}", code="bridge_save_failed") from exc
+        device["token"] = token
+        os.environ[token_env_name(device_id)] = token
+        if device.get("enabled", True):
+            try:
+                ADAPTERS[device_id] = create_adapter(device)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Bridge 读取 token 后重建适配器失败 %s: %s", device_id, exc)
+        logger.info("Bridge 从路由器读取到设备 %s 的插件 token", device_id)
+        return token
+
+    def _bridge_register_peers(self, token: str, peers: list[dict]) -> tuple[list[dict], int, int, int]:
+        existing_devices = list(CONFIG.get("devices", []))
+        used_ids = {str(d.get("id", "")) for d in existing_devices}
+        by_url: dict[str, dict] = {}
+        for item in existing_devices:
+            try:
+                by_url[normalize_base_url(str(item.get("base_url") or ""))] = item
+            except ValueError:
+                continue
+        records: list[dict] = []
+        env_updates: dict[str, str] = {}
+        applied: list[tuple[str, dict[str, object], str]] = []
+        results: list[dict] = []
+        for line_no, node in enumerate(peers, start=1):
+            try:
+                base_url = normalize_base_url(str(node.get("base_url") or node.get("lan_ip") or ""))
+                ip = gateway_host_from_base_url(base_url) or str(node.get("lan_ip") or "")
+                existing = by_url.get(base_url)
+                if existing is not None:
+                    device_id = str(existing.get("id", ""))
+                    action = "updated"
+                    name = str(existing.get("name") or node.get("name") or f"路由器-{ip}").strip()
+                    username = str(existing.get("username") or "root").strip() or "root"
+                    enabled = bool(existing.get("enabled", True))
+                    note = str(existing.get("note") or "Bridge 自动发现")
+                else:
+                    slug = re.sub(r"[^a-zA-Z0-9]+", "-", ip).strip("-").lower() or f"peer-{line_no}"
+                    base_id = f"router-{slug}"
+                    device_id = base_id
+                    suffix = 2
+                    while device_id in used_ids:
+                        device_id = f"{base_id}-{suffix}"
+                        suffix += 1
+                    action = "added"
+                    name = str(node.get("name") or "").strip() or f"路由器-{ip}"
+                    username = "root"
+                    enabled = True
+                    note = "Bridge 自动发现"
+                used_ids.add(device_id)
+                record: dict[str, object] = {
+                    "id": device_id,
+                    "name": name[:64],
+                    "adapter": "openwrt",
+                    "base_url": base_url,
+                    "username": username,
+                    "enabled": enabled,
+                    "note": note,
+                }
+                env_updates[token_env_name(device_id)] = token
+                merged: dict[str, object] = dict(record)
+                merged["token"] = token
+                merged["password"] = str((existing or {}).get("password") or "")
+                records.append(record)
+                applied.append((device_id, merged, action))
+                by_url[base_url] = {
+                    **record,
+                    "password": merged["password"],
+                    "token": token,
+                }
+                results.append({
+                    "ok": True,
+                    "action": action,
+                    "id": device_id,
+                    "name": name,
+                    "gateway_ip": ip,
+                    "base_url": base_url,
+                    "model": node.get("model") or "",
+                    "soc": node.get("soc") or "",
+                    "arch": node.get("arch") or "",
+                    "agent_version": node.get("agent_version") or "",
+                    "lan_ip": node.get("lan_ip") or ip,
+                    "lan_mac": node.get("lan_mac") or "",
+                })
+            except Exception as exc:  # noqa: BLE001
+                results.append({
+                    "ok": False,
+                    "name": node.get("name") or "",
+                    "gateway_ip": node.get("lan_ip") or "",
+                    "base_url": node.get("base_url") or "",
+                    "error": str(exc),
+                })
+
+        if records:
+            upsert_device_records(records)
+            update_device_env(env_updates)
+            for device_id, merged, _action in applied:
+                target = next(
+                    (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
+                    None,
+                )
+                if target is None:
+                    target = {k: v for k, v in merged.items() if k not in {"password", "token"}}
+                    target["password"] = merged.get("password", "")
+                    target["token"] = token
+                    CONFIG.setdefault("devices", []).append(target)
+                else:
+                    target.update({k: v for k, v in merged.items() if k not in {"password", "token"}})
+                    target["token"] = token
+                os.environ[token_env_name(device_id)] = token
+                if target.get("enabled", True):
+                    try:
+                        ADAPTERS[device_id] = create_adapter(target)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Bridge 注册后创建适配器失败 %s: %s", device_id, exc)
+        added = sum(1 for r in results if r.get("ok") and r.get("action") == "added")
+        updated = sum(1 for r in results if r.get("ok") and r.get("action") == "updated")
+        failed = sum(1 for r in results if not r.get("ok"))
+        return results, added, updated, failed
+
+    def _handle_bridge_discover(self, body: dict) -> None:
+        body = body or {}
+        device_id = str(body.get("device_id") or "").strip()
+        gateway_ip = str(body.get("gateway_ip") or "").strip()
+        device = None
+        if device_id:
+            device = next(
+                (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
+                None,
+            )
+        elif gateway_ip:
+            try:
+                wanted_url = normalize_base_url(gateway_ip)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "code": "bridge_invalid_url", "error": str(exc)})
+                return
+            device = next(
+                (d for d in CONFIG.get("devices", []) if str(d.get("base_url") or "") == wanted_url),
+                None,
+            )
+        if device is None:
+            self._json(404, {
+                "ok": False,
+                "code": "device_not_found",
+                "error": "请先把种子路由器添加到设备列表，再执行 Bridge 发现",
+            })
+            return
+        seed_id = str(device.get("id", ""))
+        auto_raw = body.get("auto_register")
+        auto_register = auto_raw if isinstance(auto_raw, bool) else str(auto_raw or "").strip().lower() in {"1", "true", "yes", "on"}
+        try:
+            max_depth = int(body.get("max_depth") or 3)
+        except (TypeError, ValueError):
+            max_depth = 3
+        max_depth = max(0, min(max_depth, 4))
+        try:
+            max_nodes = int(body.get("max_nodes") or 32)
+        except (TypeError, ValueError):
+            max_nodes = 32
+        max_nodes = max(1, min(max_nodes, 64))
+
+        try:
+            seed_base = normalize_base_url(str(device.get("base_url") or gateway_ip or ""))
+        except ValueError as exc:
+            self._json(400, {"ok": False, "code": "bridge_invalid_url", "error": str(exc)})
+            return
+        try:
+            token = self._bridge_ensure_token(device)
+        except BridgeError as exc:
+            status = 400 if exc.code in {"bridge_no_token", "bridge_invalid_url"} else 502
+            self._json(status, {"ok": False, "code": exc.code, "error": str(exc)})
+            return
+
+        try:
+            discovered = discover_bridge(
+                seed_base, token, max_depth=max_depth, max_nodes=max_nodes,
+            )
+        except BridgeError as exc:
+            status = 400 if exc.code in {"bridge_invalid_url", "bridge_no_token"} else 502
+            STORE.append("audit", {
+                "device_id": seed_id,
+                "action": "bridge_discover",
+                "params": {"auto_register": auto_register, "max_depth": max_depth},
+                "source": "web",
+                "status": "failed",
+                "error": str(exc),
+            })
+            self._json(status, {"ok": False, "code": exc.code, "error": str(exc)})
+            return
+
+        existing_by_url: dict[str, dict] = {}
+        for item in CONFIG.get("devices", []):
+            try:
+                existing_by_url[normalize_base_url(str(item.get("base_url") or ""))] = item
+            except ValueError:
+                continue
+        peer_entries: list[dict] = []
+        for node in discovered["peers"]:
+            peer_base = str(node.get("base_url") or "")
+            existing = existing_by_url.get(peer_base)
+            entry = dict(node)
+            entry["gateway_ip"] = gateway_host_from_base_url(peer_base) or str(node.get("lan_ip") or "")
+            entry["existing"] = existing is not None
+            entry["existing_id"] = str((existing or {}).get("id") or "")
+            entry["existing_name"] = str((existing or {}).get("name") or "")
+            peer_entries.append(entry)
+
+        results: list[dict] = []
+        added = updated = failed = 0
+        if auto_register and peer_entries:
+            try:
+                results, added, updated, failed = self._bridge_register_peers(token, peer_entries)
+            except Exception as exc:  # noqa: BLE001
+                self._json(500, {
+                    "ok": False,
+                    "code": "bridge_register_failed",
+                    "error": f"Bridge 自动注册设备失败：{exc}",
+                })
+                return
+        elif auto_register:
+            results = []
+
+        seed_info = dict(discovered.get("seed") or {})
+        seed_info.update({
+            "id": seed_id,
+            "name": device.get("name") or seed_id,
+            "base_url": seed_base,
+        })
+        STORE.append("audit", {
+            "device_id": seed_id,
+            "action": "bridge_auto_register" if auto_register else "bridge_discover",
+            "params": {
+                "seed": seed_id,
+                "discovered": len(peer_entries),
+                "added": added,
+                "updated": updated,
+                "failed": failed,
+                "scanned_subnets": discovered.get("scanned_subnets") or [],
+            },
+            "source": "web",
+            "status": "success" if failed == 0 else "partial",
+        })
+        payload: dict[str, object] = {
+            "ok": True,
+            "auto_register": auto_register,
+            "seed": seed_info,
+            "peers": peer_entries,
+            "discovered": len(peer_entries),
+            "scanned_subnets": discovered.get("scanned_subnets") or [],
+            "errors": discovered.get("errors") or [],
+            "requests": discovered.get("requests") or 0,
+            "results": results,
+            "added": added,
+            "updated": updated,
+            "failed": failed,
+        }
+        if auto_register:
+            payload["devices"] = self._device_summaries()
+        self._json(200, payload)
 
     @staticmethod
     def _parse_batch_device_line(line: str) -> dict | None:

@@ -194,6 +194,13 @@ func TestDeviceFingerprint(t *testing.T) {
 	if n := countCPUCores(cpuinfo); n != 2 {
 		t.Fatalf("core count mismatch: %d", n)
 	}
+	mipsCpuinfo := "system type\t\t: Qualcomm Atheros QCA9533 ver 2 rev 0\nmachine\t\t\t: ZBT WE826-Q\nprocessor\t\t: 0\ncpu model\t\t: MIPS 24Kc V7.4\n"
+	if got := parseCPUModel(mipsCpuinfo); got != "MIPS 24Kc V7.4" {
+		t.Fatalf("mips cpu model mismatch: %q", got)
+	}
+	if n := countCPUCores(mipsCpuinfo); n != 1 {
+		t.Fatalf("mips core count mismatch: %d", n)
+	}
 }
 
 func TestConfigParser(t *testing.T) {

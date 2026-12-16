@@ -203,6 +203,64 @@ def update_device_record(device_id: str, updates: dict[str, Any]) -> None:
     os.replace(tmp, CONFIG_PATH)
 
 
+def delete_device_record(device_id: str) -> None:
+    """从 config.json 删除指定设备记录（不包含密钥）。"""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {}
+    devices = raw.get("devices", []) or []
+    kept = [d for d in devices if str(d.get("id", "")) != device_id]
+    if len(kept) == len(devices):
+        raise ValueError("设备不存在于 config.json")
+    raw["devices"] = kept
+    payload = json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
+    tmp = CONFIG_PATH.with_suffix(".json.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, CONFIG_PATH)
+
+
+def remove_device_env(keys: list[str]) -> None:
+    """从 device.env 删除指定变量行，保持 600 权限。"""
+    if not keys:
+        return
+    try:
+        existing = DEVICE_ENV_PATH.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    key_set = set(keys)
+    out: list[str] = []
+    for line in existing.splitlines():
+        stripped = line.strip()
+        matched = False
+        for key in key_set:
+            if re.match(rf"^(?:export\s+)?{re.escape(key)}=", stripped):
+                matched = True
+                break
+        if not matched:
+            out.append(line)
+    content = "\n".join(out) + ("\n" if out else "")
+    tmp = DEVICE_ENV_PATH.with_suffix(".env.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, DEVICE_ENV_PATH)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(DEVICE_ENV_PATH, 0o600)
+    except OSError:
+        pass
+
+
 def upsert_device_records(records: list[dict[str, Any]]) -> None:
     """批量写入/更新 config.json 中的设备记录（不包含密码与令牌）。"""
     if not records:

@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const Version = "1.2.0"
+const Version = "1.3.5"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -57,7 +57,7 @@ func cmdRun(args []string) {
 		return
 	}
 	if cfg.Token == "" {
-		logf("WARN", "token 为空：/api/v1/status 等接口将返回 503，请在 /etc/config/openwrt_manager 设置 token")
+		logf("WARN", "token 为空：默认插件未下发 Token，/api/v1/status 等接口将返回 503，请在 NAS 管理端注册设备后一键下发 API Token")
 	}
 
 	_ = os.WriteFile(pidFilePath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644)

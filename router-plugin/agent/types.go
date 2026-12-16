@@ -166,17 +166,19 @@ type MeshInfo struct {
 }
 
 type Snapshot struct {
-	OK          bool         `json:"ok"`
-	CollectedAt string       `json:"collected_at"`
-	Agent       AgentInfo    `json:"agent"`
-	Device      DeviceInfo   `json:"device"`
-	System      SystemInfo   `json:"system"`
-	WAN         WANInfo      `json:"wan"`
-	HNAT        HNATInfo     `json:"hnat"`
-	Ports       []PortInfo   `json:"ports"`
-	Wifi        []WifiInfo   `json:"wifi"`
-	Clients     []ClientInfo `json:"clients"`
-	Mesh        MeshInfo     `json:"mesh"`
+	OK          bool             `json:"ok"`
+	CollectedAt string           `json:"collected_at"`
+	Agent       AgentInfo        `json:"agent"`
+	Device      DeviceInfo       `json:"device"`
+	System      SystemInfo       `json:"system"`
+	WAN         WANInfo          `json:"wan"`
+	USBWAN      USBWANConfigInfo `json:"usb_wan"`
+	Features    NetFeatureInfo   `json:"features"`
+	HNAT        HNATInfo         `json:"hnat"`
+	Ports       []PortInfo       `json:"ports"`
+	Wifi        []WifiInfo       `json:"wifi"`
+	Clients     []ClientInfo     `json:"clients"`
+	Mesh        MeshInfo         `json:"mesh"`
 }
 
 type ActionRequest struct {

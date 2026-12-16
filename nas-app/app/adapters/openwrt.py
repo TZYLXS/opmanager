@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from ..config import token_env_name
+from ..identify import identify_client
 from ..storage import now_iso
 from .base import AdapterError, AuthError, RouterAdapter, UnsupportedAction
 
@@ -146,10 +147,24 @@ class OpenWrtAdapter(RouterAdapter):
         obj.setdefault("agent", {})
         obj.setdefault("system", {})
         obj.setdefault("wan", {})
+        obj.setdefault("usb_wan", {})
+        obj.setdefault("features", {})
         obj.setdefault("hnat", {})
         obj.setdefault("ports", [])
         obj.setdefault("wifi", [])
-        obj.setdefault("clients", [])
+        clients = obj.setdefault("clients", [])
+        if isinstance(clients, list):
+            for client in clients:
+                if not isinstance(client, dict):
+                    continue
+                info = identify_client(client)
+                client["vendor"] = info["vendor"]
+                client["vendor_display"] = info["vendor_display"]
+                client["vendor_source"] = info["vendor_source"]
+                client["mac_randomized"] = info["mac_randomized"]
+                client["recognized_name"] = info["recognized_name"]
+                client["device_type"] = info["device_type"]
+                client["identification_source"] = info["identification_source"]
         obj.setdefault("mesh", {})
         return obj
 
@@ -250,7 +265,7 @@ class OpenWrtAdapter(RouterAdapter):
         params = params or {}
         mode = str(params.get("mode") or "").strip().lower()
         if not mode:
-            raise AdapterError("缺少 WAN 模式（pppoe / dhcp / ap / static）")
+            raise AdapterError("缺少 WAN 模式（pppoe / dhcp / ap / static / usb_wan）")
         clean: dict[str, Any] = {"mode": mode}
         for key in ("username", "password", "ipaddr", "netmask", "gateway"):
             if key in params and params.get(key) is not None:

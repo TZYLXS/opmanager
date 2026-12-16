@@ -93,8 +93,9 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .tab {
   border: 0; background: transparent; color: var(--muted);
   padding: 13px 16px; cursor: pointer; border-bottom: 2px solid transparent;
-  white-space: nowrap; flex: 0 0 auto;
+  white-space: nowrap; flex: 0 0 auto; outline: none;
 }
+.tab:focus, .tab:focus-visible { outline: none; }
 .tab.active { color: var(--text); border-bottom-color: var(--primary); }
 
 .content {

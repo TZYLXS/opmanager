@@ -1,28 +1,28 @@
 # QWRT管理器（opmanager）
 
-面向刷了 QWRT/OpenWrt 的路由器与飞牛 fnOS NAS 的本地管理套件：路由器端安装轻量插件（Go Agent + LuCI 页面），NAS 端安装「QWRT管理器」应用（端口 8891），实时采集并展示路由器状态，支持多路由器管理、重启、WAN/LAN 网络设置（PPPoE/DHCP/AP/Static IP、LAN 地址、DHCP 网段、DNS）、修改 Wi-Fi（信道/加密方式）、Wi-Fi 重载、终端 MAC 绑定静态 IP、每周流量报告（扫码查看）、应用列表与批量下发安装包、WoL 唤醒、配置备份，以及按更新源仓库一键通过 SSH 给 QWRT/OpenWRT 安装或更新路由器插件。
+面向刷了 QWRT/OpenWrt 的路由器与飞牛 fnOS NAS 的本地管理套件：路由器端安装轻量插件（Go Agent + LuCI 页面），NAS 端安装「QWRT管理器」/「QWRT管理器-ARM64」应用（端口 8891），实时采集并展示路由器状态，支持多路由器管理、重启、WAN/LAN 网络设置（PPPoE/DHCP/AP/Static IP/USB_WAN、LAN 地址、DHCP 网段、DNS）、修改 Wi-Fi（信道/加密方式）、管理端 AC 批量下发 2.4G/5G Wi-Fi（名称/密码/加密方式）、Wi-Fi 重载、终端 MAC 绑定静态 IP、每周流量报告（扫码查看）、应用列表与批量下发安装包、WoL 唤醒、配置备份，以及按更新源仓库一键通过 SSH 给 QWRT/OpenWRT 安装或更新路由器插件；插件默认不带 API Token，设备注册后由管理端一键下发/轮换 Token；同一局域网内所有安装插件的 WRT 设备使用同一 Token 时，可通过 Bridge 菊花链自动发现并注册到 NAS 管理端。
 
 已在以下环境实测通过：
 
 - 路由器：360T7（Qihoo 360T7 / MediaTek MT7981 / 2 核 Cortex-A53），QWRT R25.9.18（OpenWrt 24.10.2，kernel 6.6.106，aarch64）
-- NAS：飞牛 fnOS，应用名 `QWRT管理器`，包名 `opmanager`，版本 1.3，端口 8891
+- 路由器：ZBT WE826-Q（QCA9533），ImmortalWrt 21.02.7（ath79/generic，mips_24kc 大端）
+- NAS：飞牛 fnOS，应用名 `QWRT管理器`（x86 包名 `opmanager`，版本 1.6.0）/ `QWRT管理器-ARM64`（ARM 包名 `opmanager-arm64`，版本按 X.X.9 规则为 1.6.9），端口 8891
 
 ## 组成
 
 | 组件 | 路径 | 说明 |
 | --- | --- | --- |
-| 路由器插件源码 | `router-plugin/agent` | Go 编写的 `openwrt-manager-agent`，监听 `0.0.0.0:8898` |
-| 路由器 LuCI 页面 | `router-plugin/openwrt` | 旧版 Lua LuCI 控制器/CBI/视图，菜单「服务 -> QWRT管理器」 |
-| 路由器安装包 | `dist/openwrt-manager-agent_1.2.0_*.ipk/.apk` | arm64/armv7 的 opkg/apk 包，已内置进 NAS FPK 供一键安装 |
+| 路由器插件源码 | `router-plugin/agent` | Go 编写的 `openwrt-manager-agent`，监听 `0.0.0.0:8898`；1.3.0 新增 Bridge 身份/局域网发现接口，1.3.1 修复 MIPS 处理器型号解析（QCA9533 显示 `MIPS 24Kc V7.4`），1.3.3 新增 swconfig 交换机端口采集（QCA9533 显示 LAN1-LAN4 与协商速率），并支持独立 WAN 口（如 eth1）作为 WAN 端口展示；1.3.4 新增 USB_WAN 接口/速率/流量采集、`kmod-usb-net-rndis` 探测与 WAN 设置 USB_WAN 模式，并采集 Flow offloading / 全锥形 NAT / TCP 拥塞控制算法；1.3.5 移除安装时自动生成 Token（默认无 Token，健康接口返回 `token_configured`），新增 `/api/v1/register` 首次注册与携带当前 Token 的轮换接口 |
+| 路由器插件安装包 | `dist/openwrt-manager-agent_1.3.5_*.ipk/.apk` | arm64/armv7/mipsel_24kc/mips_24kc 的 opkg/apk 包，已内置进 NAS 供一键安装 |
 | NAS 应用源码 | `nas-app/` | Python 标准库后端 + 原生前端，无第三方依赖（一键安装使用 NAS 自带的 sshpass + ssh） |
-| NAS 安装包 | `dist/opmanager_1.3.0_x86_64.fpk` | 已签名 fnOS FPK（内含 1.2.0 arm64/armv7 插件包；清单版本 1.3.0 为 fnpack x.y.z 格式要求，应用内显示 1.3） |
+| NAS 安装包 | `dist/opmanager_1.6.0_x86_64.fpk`、`dist/opmanager-arm64_1.6.9_arm64.fpk` | 已签名 fnOS FPK（内含 1.3.5 四架构插件包；x86 清单版本 1.6.0，ARM 清单版本按 X.X.9 规则为 1.6.9） |
 | 跨网段中继 | `scripts/tcp_relay.py` | 仅在 NAS 无法直达路由器 LAN 时临时使用 |
 
 ## 已展示指标
 
 - 设备信息：路由器型号、处理器型号、系统版本（固件/OpenWrt/内核/架构）、运行时长、LAN IP/MAC
 - 系统资源：CPU 使用率（总体及分核）、可用/已用内存、存储占用、连接数（conntrack/sockstat），并展示实际物理网口数量与连接状态（RJ45 图标，已连接绿色、未连接灰色）
-- 首页布局：左上「WAN / 上联」、右上「系统资源」、左下「HNAT / PPE 使用率」、右下「设备信息」
+- 首页布局：左上「WAN / 上联」（WAN 网关命中已纳管上游路由器时显示「上级设备：设备名 IP」，顶端设备不显示）、右上「系统资源」、次行「USB_WAN」（存在 `kmod-usb-net-rndis` 时展示接口、速率与流量）与「转发与网络特性」（Flow offloading / 全锥形 NAT / TCP 拥塞控制）、左下「HNAT / PPE 使用率」、右下「设备信息」
 - HNAT：PPE0 / PPE1 使用率与绑定统计
 - 网口：每个网口（lan1/lan2/lan3/wan/eth0/br-lan/ra0/rax0）的链路状态、协商速率、双工、MAC/IP、收发字节/包数、错包(收/发累计值)、实时收发速率
 - 流量与终端：WAN 信息（兼容 OpenWrt 24.10 route JSON 的 `nexthop` 网关字段，互联网状态准确）、Wi-Fi（2.4G/5G SSID、信道、加密、客户端数）、在线终端（DHCP 租约仅用于补全信息，活跃终端的判定依据为 Wi-Fi 关联列表与 br-lan ARP，避免把历史租约误判为有线设备）、每个终端累计下行/上行流量（基于 conntrack 字节增量，持久化到路由器 `/tmp/openwrt-manager-traffic.json`，每周一 00:00 刷新，文件上限 300KB）、Mesh 信息
@@ -30,31 +30,34 @@
 - 每周流量报告：按自然周汇总每个终端的上下行流量与在线时长，生成独立 HTML 报告，页面展示二维码可扫码查看，报告保存 48 小时后自动清理
 - 自适应界面：宽屏 3 列卡片/双栏面板，窄窗口自动降为 2 列或单列，表格在面板内横向滚动，不出现页面变形
 - 菜单拆分：总览 / 网口与流量 / Wi-Fi 与操作 / WAN/LAN设置 / 应用管理 / 终端 / 事件 / 审计 / 备份 / 接入 共 10 个独立菜单
-- WAN/LAN 设置：读取路由器 `/etc/config/network` 与 `/etc/config/dhcp` 当前配置，可切换 WAN 模式（PPPoE 账号/密码、DHCP、AP 关闭 WAN 协议、Static IP 地址/掩码/网关/DNS）、修改 LAN 地址与子网掩码、DHCP 服务开关与起止 IP 网段/租期、LAN DNS 服务器；保存需确认并记录审计，修改 LAN 地址后 NAS 自动更新该设备管理地址并在网络重载期间暂停巡检
+- WAN/LAN 设置：读取路由器 `/etc/config/network` 与 `/etc/config/dhcp` 当前配置，「WAN 设置」支持切换 WAN 模式（PPPoE 账号/密码、DHCP、AP 关闭 WAN 协议、Static IP 地址/掩码/网关/DNS，以及探测到 `kmod-usb-net-rndis` 时的 USB_WAN 模式）、修改 LAN 地址与子网掩码、DHCP 服务开关与起止 IP 网段/租期、LAN DNS 服务器；保存需确认并记录审计，修改 LAN 地址后 NAS 自动更新该设备管理地址并在网络重载期间暂停巡检
 - 应用管理：读取路由器已安装应用列表（opkg/apk），选择 .ipk / .apk / .opk 安装包后可全选或单选路由器批量下发安装
 - 事件与审计：后台定时轮询（默认 5 秒）、终端上下线/WAN 断开等事件、写操作/接入配置保存/插件安装/应用下发审计（参数脱敏）、配置备份记录
 
 ## 操作能力
 
 - 重启路由器（需确认）
-- WAN 设置：`set_wan` 动作，支持 `mode=pppoe`（username/password，密码留空保留已保存值）、`dhcp`、`ap`（proto=none）、`static`（ipaddr/netmask/gateway/dns_servers）；写入 UCI 后重载 network
+- WAN 设置：`set_wan` 动作，支持 `mode=pppoe`（username/password，密码留空保留已保存值）、`dhcp`、`ap`（proto=none）、`static`（ipaddr/netmask/gateway/dns_servers）、`usb_wan`（启用 network.USB_WAN -> usb0 DHCP、加入 WAN 防火墙区域并停用原以太网 WAN）；写入 UCI 后重载 network
 - LAN 设置：`set_lan` 动作，支持 ipaddr/netmask、dhcp_enabled、dhcp_start/dhcp_end（自动换算为 dnsmasq start/limit）、leasetime、dns_servers（写入 dnsmasq 自定义上游 DNS，留空清除）；修改 LAN 地址会延迟重载网络并自动更新 NAS 管理地址
 - 修改 Wi-Fi：band / ssid / channel / encryption / enabled / key（需确认）；信道为按 2.4G / 5G 频段分列的下拉菜单，加密方式与信道并排可选（无加密（开放）/ WPA2-PSK / WPA2/WPA3 混合 / WPA3-SAE / WPA/WPA2 混合 / WPA-PSK）
+- 管理端批量下发 Wi-Fi（AC 集中配置）：仅在顶部下拉选择“全部设备（总览）”时显示该面板，选择某一台具体设备时自动隐藏；勾选多台已注册设备，一次填入 2.4G / 5G 的 Wi-Fi 名称、密码与加密方式并批量写入各路由器 UCI wireless、执行 wifi reload；无 5G 射频的设备会单独报告 5G 失败而不影响其 2.4G 下发
+- 删除设备：在「接入」页选择具体路由器后点击“删除当前设备”，从管理端移除该设备注册记录并清理 `device.env` 中对应密码/Token（仅管理端操作，不修改路由器配置）
 - Wi-Fi 重载（需确认）
 - 终端 MAC 绑 IP：终端列表提供绑定/解绑按钮，同步写入路由器静态 DHCP（`config host`）并重载 dnsmasq
 - 每周流量报告：终端页生成并展示二维码与报告链接，报告有效期 48 小时
 - WoL 网络唤醒（指定 MAC，由路由器发送广播魔术包）
 - 配置备份：下载并保存路由器配置 tar.gz 到 NAS 数据目录 `backups/`（需确认）
-- 添加 / 更新路由器：在「接入」菜单填写 IP 与连接密钥（路由器 root 登录密码），可添加新设备、保存当前设备配置或批量测试已配置设备与表单 IP；「连接密钥」用于 SSH 安装插件，API Token 在新设备安装插件时自动生成并写回 NAS
+- 添加 / 更新路由器：在「接入」菜单填写 IP 与连接密钥（路由器 root 登录密码），可添加新设备、保存当前设备配置或批量测试已配置设备与表单 IP；「连接密钥」用于 SSH 安装插件 / 回退下发 Token。插件默认不带 API Token，安装后保持无 Token；设备注册（添加/保存）后在「API Token 下发」面板点击「一键下发 API Token」，管理端通过插件 `/api/v1/register`（默认无 Token 时可首次注册）或回退 SSH 写入并重启/验证；可勾选「轮换 Token」为所选设备生成新的共享 Token；新建设备若使用默认名「新路由-IP」，首次采集成功后自动同步为路由器上报型号（无型号时用主机名），自定义名称保持不变
+- Bridge 菊花链：同一局域网内所有安装插件且使用同一 Token 的 WRT 设备，添加其中一台作为种子后会自动通过插件 `/api/v1/bridge/peers` 递归发现并注册其余设备；接入页另有「Bridge 菊花链」面板，支持「发现局域网设备」预览与「全部添加」手动全加，自动发现设备统一写入共享 Token
 - 一键更新：可配置更新源仓库（`owner/repo`，默认 `TZYLXS/opmanager`），勾选全部或单台设备后从仓库最新 Release 下载匹配架构/包管理器的插件包并依次 SSH 安装验证；若更新源资产下载失败或超过 45 秒未完成，自动回退使用 NAS 应用内置的最新插件包并在结果日志中标注
-- 一键安装/更新路由器插件：使用接入配置里的用户名、连接密钥（SSH 密码）与网关 IP，通过 SSH（22 端口）自动识别 arm64/armv7 与 opkg/apk，上传应用内置插件包、配置 API Token 与开机自启并重启，随后立即巡检验证
+- 一键安装/更新路由器插件：使用接入配置里的用户名、连接密钥（SSH 密码）与网关 IP，通过 SSH（22 端口）自动识别 arm64/armv7/mipsel_24kc/mips_24kc 与 opkg/apk，优先使用 FPK 内置的完整 1.3.5 四架构八包（不依赖 GitHub，内置包缺失时才访问更新源仓库），上传应用内置插件包、配置开机自启并重启（不再自动生成/写入 Token，新装插件默认无 Token，待注册后一键下发），随后立即巡检验证；已有 Token 时仍按 Token 验证
 
 ## 路由器端安装
 
 路由器为 aarch64 时：
 
 ```sh
-opkg install openwrt-manager-agent_1.2.0_arm64.ipk
+opkg install openwrt-manager-agent_1.3.5_arm64.ipk
 /etc/init.d/openwrt_manager enable
 /etc/init.d/openwrt_manager start
 ```
@@ -66,14 +69,14 @@ opkg install openwrt-manager-agent_1.2.0_arm64.ipk
 - `/etc/config/openwrt_manager`（含监听地址、令牌、写操作开关）
 - LuCI 菜单与页面：服务 -> QWRT管理器
 
-令牌位于 `/etc/config/openwrt_manager` 的 `option token`，API 请求需带请求头 `X-Agent-Token`。`GET /api/v1/health` 无需鉴权。
+令牌位于 `/etc/config/openwrt_manager` 的 `option token`，默认安装为空（无 Token），API 请求需带请求头 `X-Agent-Token`。`GET /api/v1/health` 无需鉴权并返回 `token_configured`；`POST /api/v1/register` 在 Token 为空时允许首次注册写入 Token，已配置 Token 后必须携带当前 `X-Agent-Token` 才允许轮换。
 
 LuCI 页面可查看运行状态、监听地址、令牌、最近操作与日志；修改令牌后需重启服务。
 
 ## NAS 端安装与配置
 
-1. 在 fnOS 应用中心安装 `opmanager_1.3.0_x86_64.fpk`。
-2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写路由器 IP 与连接密钥（路由器 root 登录密码），点击「添加新设备」或「保存」；「批量测试」可验证已配置设备与表单 IP 是否可达、Token 是否有效。
+1. 在 fnOS 应用中心安装 `opmanager_1.6.0_x86_64.fpk`（ARM 设备安装 `opmanager-arm64_1.6.9_arm64.fpk`）。
+2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写路由器 IP 与连接密钥（路由器 root 登录密码），点击「添加新设备」或「保存」，然后在「API Token 下发」面板勾选设备并点击「一键下发 API Token」；「批量测试」可验证已配置设备与表单 IP 是否可达、Token 是否有效。
 3. 在「接入」菜单点击「一键更新选中设备」即可按更新源仓库的最新 Release 通过 SSH 安装或更新路由器插件（需路由器开启 SSH，NAS 可访问 22 端口）；也可单独保存接入配置后使用单台安装接口。插件包默认内置在 NAS 应用中，更新源可在同页配置。
 4. 也可手工编辑数据目录 `/vol2/@appdata/opmanager/config.json`，设备项示例：
 
@@ -130,7 +133,11 @@ python scripts/tcp_relay.py 0.0.0.0 18898 192.168.1.1 8898
 - `GET /api/audit`：审计记录
 - `POST /api/devices/<id>/probe`、`POST /api/devices/<id>/connect`：接入探测/连接测试
 - `POST /api/devices/<id>/settings`：保存接入配置，body `{username, password, gateway_ip, api_token}`；网关 IP 自动规范化为 `http://<IP>:8898`，密码/Token 留空保持原值
-- `POST /api/devices/<id>/install-plugin`：一键通过 SSH 安装/更新路由器插件（自动识别架构和包管理器、配置 Token、重启并巡检验证）
+- `POST /api/devices/<id>/install-plugin`：一键通过 SSH 安装/更新路由器插件（自动识别架构和包管理器、不写入 Token、重启并巡检验证）
+- `DELETE /api/devices/<id>`：删除已注册设备（从 config.json 移除设备记录并清理 device.env 中对应密码/Token，不修改路由器）
+- `POST /api/devices/issue-token`：一键下发 API Token，body `{device_ids?, rotate?}`；默认复用已有 Token，缺失设备共享同一个新 Token，`rotate=true` 为所选设备生成并覆盖为新的共享 Token；优先走插件 HTTP 注册接口，失败回退 SSH 写入并验证
+- `POST /api/devices/wifi-batch`：AC 批量下发 2.4G/5G Wi-Fi，body `{device_ids?, profiles:[{band, ssid, encryption, key}]}`；逐设备逐频段调用 `set_wifi` 并返回每个频段结果
+- `POST /api/v1/register`：插件注册接口，body `{token}`；默认无 Token 时首次注册可用，已配置 Token 后需带 `X-Agent-Token` 才能轮换
 - `POST /api/devices/batch-test`：批量测试已配置路由器与表单 IP，body `{gateway_ip, connection_key}`
 - `POST /api/devices/update-plugin-batch`：按更新源仓库获取最新 Release 并批量更新插件，body `{device_ids, repo}`
 - `POST /api/settings/update-repo`：保存更新源仓库，body `{repo}`
@@ -170,10 +177,14 @@ python scripts/tcp_relay.py 0.0.0.0 18898 192.168.1.1 8898
 NAS FPK（在 NAS devpack 目录用 fnpack 1.3.4 签名构建）：
 
 ```powershell
-# 本地组装源码包（自动把 router-plugin/dist 中最新 arm64/armv7 ipk/apk 内置到 router-packages）后上传 NAS，远端执行 remote-build.sh
+# 本地组装源码包（自动把 router-plugin/dist 中最新 arm64/armv7/mipsel_24kc/mips_24kc ipk/apk 内置到 router-packages）后上传 NAS，远端执行 remote-build.sh
 & 'D:\iot\openwrt-manager\nas-app\packaging\build-staging.ps1'
 # 上传 build/opmanager-<ver>-src.tar.gz 到 NAS devpack/opmanager 后：
 bash /vol2/@appdata/legado-web/devpack/opmanager/remote-build.sh <ver>
+
+# ARM64 管理端：版本按 X.X.9 规则（如管理端 1.6.0 -> ARM 版本 1.6.9），包名 opmanager-arm64，应用名 QWRT管理器-ARM64
+& 'D:\iot\openwrt-manager\nas-app\packaging\build-staging.ps1' -Arm64
+# 上传 build/opmanager-arm64-<ver>-src-arm64.tar.gz 到 NAS devpack/opmanager-arm64 后解包并用 fnpack 1.3.4 build 签名
 ```
 
 ## 产物校验
