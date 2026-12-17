@@ -29,8 +29,25 @@ function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
+let alertTimer = null;
+function hideAlert() {
+  if (alertTimer) {
+    clearTimeout(alertTimer);
+    alertTimer = null;
+  }
+  const box = $("alert");
+  if (!box) return;
+  box.className = "alert hidden";
+  box.textContent = "";
+}
+
 function showAlert(message, ok = false) {
   const box = $("alert");
+  if (!box) return;
+  if (alertTimer) {
+    clearTimeout(alertTimer);
+    alertTimer = null;
+  }
   if (!message) {
     box.className = "alert hidden";
     box.textContent = "";
@@ -38,6 +55,7 @@ function showAlert(message, ok = false) {
   }
   box.className = ok ? "alert ok" : "alert";
   box.textContent = message;
+  alertTimer = setTimeout(hideAlert, ok ? 5000 : 8000);
 }
 
 async function api(path, options = {}) {
@@ -161,7 +179,7 @@ function renderDeviceChecklist(boxId, allId, emptyText, counterId) {
     return `<label class="check-item">
       <input type="checkbox" value="${escapeHtml(d.id)}" ${checked ? "checked" : ""}>
       <span><strong>${escapeHtml(d.name || d.id)}</strong>
-      <span class="muted"> · ${escapeHtml(d.gateway_ip || d.base_url || "-")} · ${mode} · ${d.has_password ? "连接密钥已配置" : "未配置连接密钥"} · ${d.has_token ? "Token 已配置" : "无 Token"}</span></span>
+      <span class="muted"> · ${escapeHtml(d.gateway_ip || d.base_url || "-")} · ${mode} · ${d.has_password ? "连接密钥已配置" : (d.has_token ? "仅 Token 鉴权（未配 SSH 密码）" : "未配置连接密钥")} · ${d.has_token ? "Token 已配置" : "无 Token"}</span></span>
     </label>`;
   }).join("");
   box.dataset.rendered = "1";
@@ -235,7 +253,7 @@ function renderAccessInfo() {
     return;
   }
   const conn = d.last_status === "online" ? "在线" : (d.last_status === "error" ? "采集失败" : "未采集");
-  status.textContent = `当前：${d.name || d.id} · ${conn} · 连接密钥：${d.has_password ? "已配置" : "未配置"} · API Token：${d.has_token ? "已配置" : "未配置"} · 地址 ${d.base_url || "-"}`;
+  status.textContent = `当前：${d.name || d.id} · ${conn} · 连接密钥：${d.has_password ? "已配置" : (d.has_token ? "未配置（当前仅用 API Token 鉴权）" : "未配置")} · API Token：${d.has_token ? "已配置" : "未配置"} · 地址 ${d.base_url || "-"}`;
 }
 
 function populateAccessForm(force = false) {
@@ -415,7 +433,7 @@ function renderAggregate() {
 
   const rows = Array.isArray(ov.devices) ? ov.devices : [];
   if (!rows.length) {
-    $("aggregateBody").innerHTML = `<tr><td colspan="9" class="empty">暂无路由器，请在“接入”菜单添加</td></tr>`;
+    $("aggregateBody").innerHTML = `<tr><td colspan="10" class="empty">暂无路由器，请在“接入”菜单添加</td></tr>`;
     return;
   }
   const statusMap = {
@@ -428,11 +446,14 @@ function renderAggregate() {
   $("aggregateBody").innerHTML = rows.map((d) => {
     const online = d.last_status === "online";
     const statusClass = online ? "online" : (d.last_status === "error" || d.last_status === "offline" ? "offline" : "");
-    const wan = d.wan_internet === true
-      ? `<span class="signal-good">正常</span>`
-      : (d.wan_internet === false
-        ? `<span class="signal-bad">异常</span>`
-        : escapeHtml(d.wan_status || "-"));
+    const wanUp = ["connected", "up", "online"].includes(String(d.wan_status || "").trim().toLowerCase());
+    const wan = d.wan_status
+      ? (wanUp
+        ? `<span class="signal-good">Link Up</span>`
+        : `<span class="signal-bad">Link Down</span>`)
+      : (d.wan_internet === true
+        ? `<span class="signal-good">Link Up</span>`
+        : `<span class="signal-bad">Link Down</span>`);
     return `<tr>
       <td><button class="link-btn" data-device-id="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</button>
         <div class="muted">${escapeHtml(d.gateway_ip || d.base_url || "-")}</div></td>
@@ -444,6 +465,7 @@ function renderAggregate() {
       <td>${escapeHtml(d.clients_online ?? "-")}<div class="muted">共 ${escapeHtml(d.clients_total ?? "-")}</div></td>
       <td>${wan}</td>
       <td>${escapeHtml(d.last_ts || "-")}${d.error ? `<div class="muted signal-bad">${escapeHtml(d.error)}</div>` : ""}</td>
+      <td title="${escapeHtml(d.wan_role_note || "")}">${escapeHtml(d.wan_role || "-")}</td>
     </tr>`;
   }).join("");
 }
@@ -717,13 +739,17 @@ function renderOverview() {
   const upstreamIp = String(wan.gateway || "").trim();
   const devices = Array.isArray(state.devices) ? state.devices : [];
   const upstream = upstreamIp ? devices.find((item) => {
+    if (item.id === state.deviceId) return false;
     const gw = String(item.gateway_ip || "").trim();
     if (gw === upstreamIp) return true;
     const base = String(item.base_url || "");
     return base.includes(`//${upstreamIp}:`) || base.includes(`//${upstreamIp}/`);
   }) : null;
+  const wanStatusUp = (value) => ["connected", "up", "online"].includes(String(value || "").trim().toLowerCase());
   const wanRows = [
-    ["状态", "status"],
+    ["状态", "status", (v) => wanStatusUp(v)
+      ? `<span class="signal-good">Link Up</span>`
+      : `<span class="signal-bad">Link Down</span>`],
     ["互联网", "internet", (v) => v ? `<span class="signal-good">正常</span>` : `<span class="signal-bad">异常</span>`],
     ["协议", "proto"],
     ["WAN IP", "ip"],
@@ -736,7 +762,7 @@ function renderOverview() {
     ["DNS", "dns", (v) => escapeHtml(Array.isArray(v) && v.length ? v.join(", ") : "-")],
     ["接口设备", "device"],
     ["运行时长", "uptime_sec", fmtUptime],
-    ["备注", "note"],
+    ["备注", "note", (v) => escapeHtml(v || "-")],
   );
   $("wanInfo").innerHTML = kv(wan, wanRows);
 }

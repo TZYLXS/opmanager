@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const Version = "1.3.5"
+const Version = "1.3.6"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -63,6 +63,16 @@ func cmdRun(args []string) {
 	_ = os.WriteFile(pidFilePath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644)
 	defer os.Remove(pidFilePath)
 
+	if err := applyFirewallRules(cfg); err != nil {
+		logf("WARN", "自动维护防火墙 8898 放行规则失败: %v", err)
+	} else if cfg.FirewallAuto {
+		if len(cfg.FirewallWhitelist) == 0 {
+			logf("INFO", "已自动放行防火墙 TCP %s（0.0.0.0/0）", listenPort(cfg))
+		} else {
+			logf("INFO", "已自动放行防火墙 TCP %s（白名单: %s）", listenPort(cfg), strings.Join(cfg.FirewallWhitelist, ","))
+		}
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           NewServer(cfg).Handler(),
@@ -108,15 +118,17 @@ func cmdStatus(args []string) {
 		os.Exit(1)
 	}
 	st := map[string]any{
-		"ok":             true,
-		"version":        Version,
-		"enabled":        cfg.Enabled,
-		"running":        probeHealth(cfg.Listen),
-		"listen":         cfg.Listen,
-		"token_set":      cfg.Token != "",
-		"allow_write":    cfg.AllowWrite,
-		"log_limit":      cfg.LogLimit,
-		"recent_actions": readRecentActions(5),
+		"ok":                 true,
+		"version":            Version,
+		"enabled":            cfg.Enabled,
+		"running":            probeHealth(cfg.Listen),
+		"listen":             cfg.Listen,
+		"token_set":          cfg.Token != "",
+		"allow_write":        cfg.AllowWrite,
+		"log_limit":          cfg.LogLimit,
+		"firewall_auto":      cfg.FirewallAuto,
+		"firewall_whitelist": cfg.FirewallWhitelist,
+		"recent_actions":     readRecentActions(5),
 	}
 	if pidBytes, err := os.ReadFile(pidFilePath); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes))); err == nil {

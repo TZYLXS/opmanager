@@ -1,10 +1,12 @@
 package main
 
 type AgentInfo struct {
-	Version    string `json:"version"`
-	Listen     string `json:"listen"`
-	AllowWrite bool   `json:"allow_write"`
-	UptimeSec  int64  `json:"uptime_sec"`
+	Version           string   `json:"version"`
+	Listen            string   `json:"listen"`
+	AllowWrite        bool     `json:"allow_write"`
+	UptimeSec         int64    `json:"uptime_sec"`
+	FirewallAuto      bool     `json:"firewall_auto"`
+	FirewallWhitelist []string `json:"firewall_whitelist"`
 }
 
 type DeviceInfo struct {

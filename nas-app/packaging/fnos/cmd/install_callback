@@ -1,12 +1,38 @@
 #!/bin/bash
-# 安装完成：准备可写数据/日志目录，并放入设备密码环境变量模板。
-mkdir -p "${TRIM_PKGVAR}/logs" 2>/dev/null
-chmod 755 "${TRIM_PKGVAR}" 2>/dev/null
+# 安装完成：准备可写数据/日志目录，放入设备密码环境变量模板；
+# 标准版把历史 root 数据目录归属收敛给专用包用户 opmanager。
+set -u
 
-if [ ! -f "${TRIM_PKGVAR}/device.env" ]; then
-  if [ -f "${TRIM_APPDEST}/server/device.env.example" ]; then
-    cp "${TRIM_APPDEST}/server/device.env.example" "${TRIM_PKGVAR}/device.env"
-    chmod 600 "${TRIM_PKGVAR}/device.env" 2>/dev/null
+APPNAME="${TRIM_APPNAME:-opmanager}"
+APPDEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
+PRIV_FILE="${APPDEST}/config/privilege"
+
+privilege_value() {
+  [ -f "${PRIV_FILE}" ] || return 0
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${PRIV_FILE}" 2>/dev/null | head -n 1
+}
+
+RUN_USER="${TRIM_USERNAME:-$(privilege_value username)}"
+[ -n "${RUN_USER}" ] || RUN_USER="opmanager"
+RUN_GROUP="${TRIM_GROUPNAME:-$(privilege_value groupname)}"
+[ -n "${RUN_GROUP}" ] || RUN_GROUP="${RUN_USER}"
+
+mkdir -p "${DATA_DIR}/logs" 2>/dev/null || true
+chmod 755 "${DATA_DIR}" 2>/dev/null || true
+
+if [ ! -f "${DATA_DIR}/device.env" ]; then
+  if [ -f "${APPDEST}/server/device.env.example" ]; then
+    cp "${APPDEST}/server/device.env.example" "${DATA_DIR}/device.env"
   fi
 fi
+
+[ -f "${DATA_DIR}/device.env" ] && chmod 600 "${DATA_DIR}/device.env" 2>/dev/null || true
+
+if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && id "${RUN_USER}" >/dev/null 2>&1; then
+  chown -R "${RUN_USER}:${RUN_GROUP}" "${DATA_DIR}" 2>/dev/null \
+    || chown -R "${RUN_USER}" "${DATA_DIR}" 2>/dev/null || true
+  [ -f "${DATA_DIR}/device.env" ] && chmod 600 "${DATA_DIR}/device.env" 2>/dev/null || true
+fi
+
 exit 0

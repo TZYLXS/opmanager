@@ -1,4 +1,28 @@
 #!/bin/bash
-# 升级后停止旧进程，下次启动使用新代码；数据目录保持不变。
-"/var/apps/${TRIM_APPNAME:-opmanager}/cmd/main" stop >/dev/null 2>&1 || true
+# 升级后停止旧进程，并把历史 root 数据目录收敛给专用包用户（root 版也兼容）。
+set -u
+
+APPNAME="${TRIM_APPNAME:-opmanager}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APPNAME}}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
+PRIV_FILE="${APPDEST}/config/privilege"
+
+privilege_value() {
+  [ -f "${PRIV_FILE}" ] || return 0
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${PRIV_FILE}" 2>/dev/null | head -n 1
+}
+
+RUN_USER="${TRIM_USERNAME:-$(privilege_value username)}"
+[ -n "${RUN_USER}" ] || RUN_USER="opmanager"
+RUN_GROUP="${TRIM_GROUPNAME:-$(privilege_value groupname)}"
+[ -n "${RUN_GROUP}" ] || RUN_GROUP="${RUN_USER}"
+
+"${APPDEST}/cmd/main" stop >/dev/null 2>&1 || "/var/apps/${APPNAME}/cmd/main" stop >/dev/null 2>&1 || true
+
+if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && id "${RUN_USER}" >/dev/null 2>&1; then
+  chown -R "${RUN_USER}:${RUN_GROUP}" "${DATA_DIR}" 2>/dev/null \
+    || chown -R "${RUN_USER}" "${DATA_DIR}" 2>/dev/null || true
+  [ -f "${DATA_DIR}/device.env" ] && chmod 600 "${DATA_DIR}/device.env" 2>/dev/null || true
+fi
+
 exit 0

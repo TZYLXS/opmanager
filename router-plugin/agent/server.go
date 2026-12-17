@@ -49,6 +49,15 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		if !sourceAllowed(s.cfg, r.RemoteAddr) {
+			logf("WARN", "blocked %s %s from %s（不在防火墙白名单）", r.Method, r.URL.Path, r.RemoteAddr)
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":    false,
+				"code":  "ip_not_allowed",
+				"error": "来源 IP 不在插件白名单中",
+			})
+			return
+		}
 		sw := &statusWriter{ResponseWriter: w}
 		s.route(sw, r)
 		status := sw.status

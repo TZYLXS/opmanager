@@ -46,4 +46,17 @@ assert results2[0]["id"] == new_id
 cfg2 = json.loads(Path(tmp, "config.json").read_text(encoding="utf-8"))
 assert len(cfg2["devices"]) == before_count + 1, cfg2["devices"]
 assert sum(1 for d in cfg2["devices"] if d["id"] == new_id) == 1
+assert next(d for d in cfg2["devices"] if d["id"] == new_id)["bridge_id"] == "AABBCCDDEE02"
+
+# 同一节点身份换 IP 后，应继续更新原设备并刷新 base_url，而不是新增重复设备。
+moved = [dict(peers[0], base_url="http://192.168.9.20:8898", lan_ip="192.168.9.20")]
+results3, added3, updated3, failed3 = opmain.Handler._bridge_register_peers(None, TOKEN, moved)
+assert added3 == 0 and updated3 == 1 and failed3 == 0, (results3, added3, updated3, failed3)
+assert results3[0]["id"] == new_id, results3
+assert results3[0]["matched_by"] == "identity", results3
+assert results3[0]["ip_changed"] is True, results3
+cfg3 = json.loads(Path(tmp, "config.json").read_text(encoding="utf-8"))
+assert len(cfg3["devices"]) == before_count + 1, cfg3["devices"]
+dev3 = next(d for d in cfg3["devices"] if d["id"] == new_id)
+assert dev3["base_url"] == "http://192.168.9.20:8898", dev3
 print("BRIDGE_REGISTER_TEST_OK", new_id)

@@ -1,5 +1,7 @@
 {
   "defaults": {
-    "run-as": "root"
-  }
+    "run-as": "package"
+  },
+  "username": "opmanager",
+  "groupname": "opmanager"
 }

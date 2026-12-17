@@ -2,6 +2,12 @@
 
 飞牛 fnOS 应用「QWRT管理器」的源码目录，包名 `opmanager`，默认监听端口 `8891`。完整项目说明、安装配置与协议见上级目录 `README.md`。
 
+## 运行用户与版本
+
+- **标准版**（`build-staging.ps1`，默认）：`packaging/fnos/config/privilege` 为 `run-as: package`，指定 `username/groupname: opmanager`；常驻 Python 服务以 fnOS 专用用户 `opmanager` 运行。`cmd/main` 若被 root 拉起，会先 `chown -R opmanager:opmanager` 数据目录，再通过 `runuser/su` 降权启动；也可由 fnOS 直接以 `opmanager` 启动。
+- **root 兼容版**（`build-staging.ps1 -Root`）：仅把 FPK 内的 `config/privilege` 改为 `run-as: root`，其余源码一致，包文件名带 `-root`；用于 GitHub 仓库 Release 与旧环境兼容。
+- 升级/安装回调（`install_callback`、`upgrade_callback`、`upgrade_init`）会在 root 阶段把历史数据目录 `/vol2/@appdata/opmanager` 的属主收敛给 `opmanager`，并将 `device.env` 收紧为 600。标准版下 `device.env` 由降权后的进程读取，不进入 root 阶段环境。
+
 ## 本地运行
 
 要求 Python 3.10+，无第三方依赖。

@@ -54,7 +54,7 @@ from .installer import (
     push_plugin_token,
     read_plugin_token,
 )
-from .monitor import Monitor
+from .monitor import GENERIC_DEVICE_NAME_RE, Monitor
 from .reports import TrafficReportManager
 from .storage import Store, now_iso, redact
 
@@ -63,6 +63,167 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 logger = logging.getLogger("opmanager")
+
+
+def friendly_bridge_name(node: dict) -> str:
+    """Bridge 自动发现设备优先使用路由器型号作为名称，避免下拉菜单出现主机名/系统名。"""
+    model = str(node.get("model") or "").strip()
+    if model:
+        return model[:64]
+    return str(node.get("name") or node.get("hostname") or "").strip()[:64]
+
+
+def _normalize_bridge_identity(value: object) -> str:
+    return str(value or "").strip().upper().replace(":", "").replace("-", "")
+
+
+def _bridge_node_identity(node: dict) -> str:
+    ident = _normalize_bridge_identity(node.get("id"))
+    if ident:
+        return ident
+    return _normalize_bridge_identity(node.get("lan_mac"))
+
+
+def _device_bridge_identity(device: dict) -> str:
+    ident = _normalize_bridge_identity(device.get("bridge_id"))
+    if ident:
+        return ident
+    return _normalize_bridge_identity(device.get("lan_mac"))
+
+
+def _find_existing_bridge_device(
+    node: dict, devices: list[dict]
+) -> tuple[dict | None, str]:
+    """优先按 Bridge 稳定身份（LAN MAC）匹配已有设备，其次按 base_url 匹配。"""
+    node_id = _bridge_node_identity(node)
+    if node_id:
+        for device in devices:
+            if _device_bridge_identity(device) == node_id:
+                return device, "identity"
+    base_url = str(node.get("base_url") or "").strip().rstrip("/")
+    if base_url:
+        for device in devices:
+            if str(device.get("base_url") or "").strip().rstrip("/") == base_url:
+                return device, "url"
+    return None, ""
+
+
+def _device_display_name(device: dict | None) -> str:
+    if not isinstance(device, dict):
+        return ""
+    return str(device.get("name") or device.get("id") or "").strip()
+
+
+def _wan_is_up(wan: dict | None) -> bool:
+    if not isinstance(wan, dict):
+        return False
+    status = str(wan.get("status") or "").strip().lower()
+    return status in {"connected", "up", "online"}
+
+
+def _device_identity_addrs(device_id: str, device: dict | None) -> set[str]:
+    addrs: set[str] = set()
+    if isinstance(device, dict):
+        gw = str(device.get("gateway_ip") or "").strip()
+        if gw:
+            addrs.add(gw)
+        try:
+            host = gateway_host_from_base_url(str(device.get("base_url") or ""))
+        except Exception:  # noqa: BLE001
+            host = ""
+        if host:
+            addrs.add(host)
+    snap = MONITOR.latest(device_id) or {}
+    data = snap.get("data") if isinstance(snap, dict) else None
+    if isinstance(data, dict):
+        dev_data = data.get("device") if isinstance(data.get("device"), dict) else {}
+        lan_ip = str(dev_data.get("lan_ip") or "").strip()
+        if lan_ip:
+            addrs.add(lan_ip)
+    return addrs
+
+
+def _find_upstream_device(device_id: str, gateway_ip: str, devices: list[dict]) -> dict | None:
+    target = str(gateway_ip or "").strip()
+    if not target:
+        return None
+    for device in devices:
+        did = str(device.get("id") or "").strip()
+        if not did or did == device_id or not device.get("enabled", True):
+            continue
+        if target in _device_identity_addrs(did, device):
+            return device
+    return None
+
+
+def enrich_wan_topology(device_id: str, snap: dict | None) -> dict | None:
+    """给 WAN 快照补充国王/士兵/战车拓扑角色与备注（不修改 Monitor 内存中的原快照）。"""
+    if not isinstance(snap, dict):
+        return snap
+    data = snap.get("data")
+    if not isinstance(data, dict):
+        return snap
+    wan = data.get("wan")
+    if not isinstance(wan, dict):
+        return snap
+
+    new_snap = dict(snap)
+    new_data = dict(data)
+    new_wan = dict(wan)
+    new_snap["data"] = new_data
+    new_data["wan"] = new_wan
+
+    if not _wan_is_up(new_wan):
+        new_wan["note"] = str(new_wan.get("note") or "").strip() or "-"
+        return new_snap
+
+    devices = [d for d in CONFIG.get("devices", []) if isinstance(d, dict)]
+    current = next((d for d in devices if str(d.get("id") or "") == device_id), None)
+    chain: list[dict] = []
+    visited = {device_id}
+    cur_id = device_id
+    cur_gateway = str(new_wan.get("gateway") or "").strip()
+    while cur_gateway and len(chain) < 16:
+        parent = _find_upstream_device(cur_id, cur_gateway, devices)
+        if parent is None:
+            break
+        pid = str(parent.get("id") or "").strip()
+        if not pid or pid in visited:
+            break
+        visited.add(pid)
+        chain.append(parent)
+        cur_id = pid
+        parent_snap = MONITOR.latest(pid) or {}
+        parent_data = parent_snap.get("data") if isinstance(parent_snap, dict) else None
+        parent_wan = parent_data.get("wan") if isinstance(parent_data, dict) else None
+        cur_gateway = str((parent_wan or {}).get("gateway") or "").strip()
+
+    if not chain:
+        role, label, note = "king", "国王", "国王"
+        king = current
+        king_ip = str(new_wan.get("gateway") or "").strip() or (
+            next(iter(sorted(_device_identity_addrs(device_id, current))), "") if current else ""
+        )
+    elif len(chain) == 1:
+        role, label = "soldier", "士兵"
+        king = chain[0]
+        king_ip = str(new_wan.get("gateway") or "").strip() or next(iter(sorted(_device_identity_addrs(str(king.get("id") or ""), king))), "")
+        note = f"士兵 · 国王：{_device_display_name(king)} {king_ip}".strip()
+    else:
+        role, label = "chariot", "战车"
+        king = chain[-1]
+        king_ip = next(iter(sorted(_device_identity_addrs(str(king.get("id") or ""), king))), "")
+        note = f"战车 · 国王：{_device_display_name(king)} {king_ip}".strip()
+
+    parent = chain[0] if chain else None
+    new_wan["role"] = role
+    new_wan["role_label"] = label
+    new_wan["role_note"] = note
+    new_wan["note"] = note
+    new_wan["upstream_name"] = _device_display_name(parent)
+    new_wan["king_name"] = _device_display_name(king)
+    new_wan["king_ip"] = king_ip
+    return new_snap
 
 
 def setup_logging() -> Path:
@@ -198,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             if not snap:
                 self._json(404, {"ok": False, "error": "尚未采集，请先手动巡检"})
                 return
-            self._json(200, snap)
+            self._json(200, enrich_wan_topology(device_id, snap))
             return
 
         if path == "/api/events":
@@ -218,6 +379,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/backups":
             self._json(200, {"backups": STORE.list_backups()})
+            return
+
+        if path == "/api/plugin/traffic-backup":
+            self._handle_traffic_backup_get(query)
             return
 
         if path == "/api/packages":
@@ -340,6 +505,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/devices/wifi-batch":
             self._handle_wifi_batch(body)
+            return
+        if path == "/api/plugin/traffic-backup":
+            self._handle_traffic_backup_post(body)
             return
         if path == "/api/packages/install-batch":
             self._handle_package_install_batch(body)
@@ -932,7 +1100,7 @@ class Handler(BaseHTTPRequestHandler):
         resolver_holder: dict[str, RepoPackageResolver | None] = {"resolver": None}
 
         def selector(arch: str, package_manager: str):
-            # 默认优先使用 FPK 内置的 router-packages（1.3.5 四架构 ipk/apk 八包齐全），不依赖 GitHub。
+            # 默认优先使用 FPK 内置的 router-packages（1.3.6 四架构 ipk/apk 八包齐全），不依赖 GitHub。
             try:
                 pkg, version = _package_path(arch, package_manager)
                 return pkg, version, f"使用 NAS 应用内置插件包 {pkg.name}（版本 {version}）"
@@ -1147,6 +1315,183 @@ class Handler(BaseHTTPRequestHandler):
             "failed": failed,
         })
 
+    def _plugin_traffic_device(self, info: dict) -> dict | None:
+        """按插件上报的节点身份匹配管理端已登记设备。"""
+        ident = _normalize_bridge_identity(info.get("id") or info.get("bridge_id"))
+        mac = str(info.get("lan_mac") or "").strip().upper()
+        if not ident and mac:
+            ident = _normalize_bridge_identity(mac)
+        devices = [d for d in CONFIG.get("devices", []) if isinstance(d, dict)]
+        if ident:
+            for device in devices:
+                if _device_bridge_identity(device) == ident:
+                    return device
+        if mac:
+            for device in devices:
+                if str(device.get("lan_mac") or "").strip().upper() == mac:
+                    return device
+        return None
+
+    @staticmethod
+    def _plugin_request_token(headers) -> str:
+        token = str(headers.get("X-Agent-Token") or "").strip()
+        if token:
+            return token
+        auth = str(headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return ""
+
+    @staticmethod
+    def _plugin_auth_ok(token: str, device: dict) -> bool:
+        device_id = str(device.get("id") or "")
+        expected = str(device.get("token") or os.environ.get(token_env_name(device_id)) or "").strip()
+        if not expected or not token:
+            return False
+        return secrets.compare_digest(token, expected)
+
+    def _handle_traffic_backup_get(self, query: dict[str, str]) -> None:
+        info = {
+            "id": query.get("bridge_id") or query.get("id") or "",
+            "lan_mac": query.get("lan_mac") or "",
+        }
+        device = self._plugin_traffic_device(info)
+        if device is None:
+            self._json(404, {"ok": False, "code": "device_not_found", "error": "未找到对应设备"})
+            return
+        token = self._plugin_request_token(self.headers)
+        if not self._plugin_auth_ok(token, device):
+            self._json(401, {"ok": False, "code": "unauthorized", "error": "invalid token"})
+            return
+        device_id = str(device.get("id") or "")
+        saved = STORE.load_state(f"plugin-traffic-{device_id}") or {}
+        clients = saved.get("clients") if isinstance(saved.get("clients"), dict) else {}
+        if not saved or not clients:
+            self._json(200, {"ok": True, "found": False, "device_id": device_id})
+            return
+        self._json(200, {
+            "ok": True,
+            "found": True,
+            "device_id": device_id,
+            "traffic": {
+                "version": int(saved.get("version") or 1),
+                "week_start": saved.get("week_start"),
+                "updated_at": saved.get("updated_at"),
+                "clients": clients,
+            },
+        })
+
+    def _handle_traffic_backup_post(self, body: dict) -> None:
+        body = body or {}
+        raw_info = body.get("identity")
+        info = raw_info if isinstance(raw_info, dict) else {}
+        if not info:
+            info = {
+                "id": body.get("bridge_id") or body.get("id") or "",
+                "lan_mac": body.get("lan_mac") or "",
+            }
+        device = self._plugin_traffic_device(info)
+        if device is None:
+            self._json(404, {"ok": False, "code": "device_not_found", "error": "未找到对应设备"})
+            return
+        token = self._plugin_request_token(self.headers)
+        if not self._plugin_auth_ok(token, device):
+            self._json(401, {"ok": False, "code": "unauthorized", "error": "invalid token"})
+            return
+        incoming = body.get("traffic")
+        if not isinstance(incoming, dict):
+            incoming = body.get("state") if isinstance(body.get("state"), dict) else {}
+        if not isinstance(incoming.get("clients"), dict):
+            self._json(400, {"ok": False, "code": "invalid_traffic", "error": "缺少 traffic.clients 对象"})
+            return
+        device_id = str(device.get("id") or "")
+        state_name = f"plugin-traffic-{device_id}"
+        existing = STORE.load_state(state_name) or {}
+        try:
+            incoming_week = int(incoming.get("week_start") or 0)
+        except (TypeError, ValueError):
+            incoming_week = 0
+        try:
+            existing_week = int(existing.get("week_start") or 0)
+        except (TypeError, ValueError):
+            existing_week = 0
+        if existing_week and incoming_week and incoming_week < existing_week:
+            # 旧周数据迟到了，不覆盖更新周次备份。
+            incoming_week = existing_week
+            stale = True
+        else:
+            stale = False
+        old_clients = existing.get("clients") if isinstance(existing.get("clients"), dict) else {}
+        new_clients = incoming.get("clients") if isinstance(incoming.get("clients"), dict) else {}
+        merged_clients: dict[str, dict] = {}
+        if stale:
+            new_clients = old_clients
+        if existing_week and incoming_week and incoming_week > existing_week:
+            sources = (new_clients,)
+        else:
+            sources = (old_clients, new_clients)
+        for source in sources:
+            for mac, item in source.items():
+                if not isinstance(item, dict):
+                    continue
+                key = str(mac or "").strip().upper()
+                if not key:
+                    continue
+                try:
+                    rx = int(item.get("rx_bytes") or 0)
+                    tx = int(item.get("tx_bytes") or 0)
+                    seen = int(item.get("last_seen") or 0)
+                except (TypeError, ValueError):
+                    rx = tx = seen = 0
+                cur = merged_clients.setdefault(key, {"rx_bytes": 0, "tx_bytes": 0, "last_seen": 0})
+                cur["rx_bytes"] = max(int(cur.get("rx_bytes") or 0), max(0, rx))
+                cur["tx_bytes"] = max(int(cur.get("tx_bytes") or 0), max(0, tx))
+                cur["last_seen"] = max(int(cur.get("last_seen") or 0), max(0, seen))
+        now_epoch = int(time.time())
+        try:
+            incoming_updated = int(incoming.get("updated_at") or 0)
+        except (TypeError, ValueError):
+            incoming_updated = 0
+        try:
+            existing_updated = int(existing.get("updated_at") or 0)
+        except (TypeError, ValueError):
+            existing_updated = 0
+        week_start = incoming_week or existing_week
+        updated_at = max(incoming_updated, existing_updated, now_epoch)
+        state = {
+            "ok": True,
+            "file": "plugin-push",
+            "file_bytes": 0,
+            "max_bytes": 300000,
+            "version": 1,
+            "week_start": week_start,
+            "updated_at": updated_at,
+            "now": now_epoch,
+            "server_tz": "+08:00",
+            "clients": merged_clients,
+            "source": "plugin-push",
+            "synced_at": now_iso(),
+        }
+        try:
+            STORE.save_state(state_name, state)
+            if REPORT_MANAGER:
+                REPORT_MANAGER.sync_plugin_traffic(device_id, state)
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": f"保存流量备份失败：{exc}"})
+            return
+        if not existing or existing_week != week_start:
+            logger.info("插件流量回写已保存：%s（%s）week_start=%s clients=%d",
+                        device_id, device.get("name") or device_id, week_start, len(merged_clients))
+        self._json(200, {
+            "ok": True,
+            "device_id": device_id,
+            "name": device.get("name") or device_id,
+            "saved": True,
+            "week_start": week_start,
+            "updated_at": updated_at,
+            "client_count": len(merged_clients),
+        })
+
     def _report_public_base(self) -> str:
         configured = str(CONFIG.get("report_base_url") or "").strip().rstrip("/")
         if configured:
@@ -1238,11 +1583,15 @@ class Handler(BaseHTTPRequestHandler):
         existing_devices = list(CONFIG.get("devices", []))
         used_ids = {str(d.get("id", "")) for d in existing_devices}
         by_url: dict[str, dict] = {}
+        by_identity: dict[str, dict] = {}
         for item in existing_devices:
             try:
                 by_url[normalize_base_url(str(item.get("base_url") or ""))] = item
             except ValueError:
-                continue
+                pass
+            ident = _device_bridge_identity(item)
+            if ident:
+                by_identity[ident] = item
         records: list[dict] = []
         env_updates: dict[str, str] = {}
         applied: list[tuple[str, dict[str, object], str]] = []
@@ -1251,11 +1600,33 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 base_url = normalize_base_url(str(node.get("base_url") or node.get("lan_ip") or ""))
                 ip = gateway_host_from_base_url(base_url) or str(node.get("lan_ip") or "")
+                bridge_id = _bridge_node_identity(node)
                 existing = by_url.get(base_url)
+                match_source = "url" if existing is not None else ""
+                if existing is None and bridge_id:
+                    existing = by_identity.get(bridge_id)
+                    if existing is not None:
+                        match_source = "identity"
+                previous_base_url = str((existing or {}).get("base_url") or "")
                 if existing is not None:
                     device_id = str(existing.get("id", ""))
                     action = "updated"
-                    name = str(existing.get("name") or node.get("name") or f"路由器-{ip}").strip()
+                    existing_name = str(existing.get("name") or "").strip()
+                    auto_note = str(existing.get("note") or "") == "Bridge 自动发现"
+                    node_names = {
+                        str(node.get(k) or "").strip()
+                        for k in ("name", "hostname")
+                        if str(node.get(k) or "").strip()
+                    }
+                    auto_named = (
+                        not existing_name
+                        or existing_name in node_names
+                        or bool(GENERIC_DEVICE_NAME_RE.match(existing_name))
+                    )
+                    if auto_note and auto_named:
+                        name = friendly_bridge_name(node) or existing_name or f"路由器-{ip}"
+                    else:
+                        name = existing_name or friendly_bridge_name(node) or f"路由器-{ip}"
                     username = str(existing.get("username") or "root").strip() or "root"
                     enabled = bool(existing.get("enabled", True))
                     note = str(existing.get("note") or "Bridge 自动发现")
@@ -1268,7 +1639,7 @@ class Handler(BaseHTTPRequestHandler):
                         device_id = f"{base_id}-{suffix}"
                         suffix += 1
                     action = "added"
-                    name = str(node.get("name") or "").strip() or f"路由器-{ip}"
+                    name = friendly_bridge_name(node) or f"路由器-{ip}"
                     username = "root"
                     enabled = True
                     note = "Bridge 自动发现"
@@ -1281,6 +1652,8 @@ class Handler(BaseHTTPRequestHandler):
                     "username": username,
                     "enabled": enabled,
                     "note": note,
+                    "bridge_id": bridge_id,
+                    "lan_mac": str(node.get("lan_mac") or "").strip().upper(),
                 }
                 env_updates[token_env_name(device_id)] = token
                 merged: dict[str, object] = dict(record)
@@ -1288,11 +1661,14 @@ class Handler(BaseHTTPRequestHandler):
                 merged["password"] = str((existing or {}).get("password") or "")
                 records.append(record)
                 applied.append((device_id, merged, action))
-                by_url[base_url] = {
+                stored = {
                     **record,
                     "password": merged["password"],
                     "token": token,
                 }
+                by_url[base_url] = stored
+                if bridge_id:
+                    by_identity[bridge_id] = stored
                 results.append({
                     "ok": True,
                     "action": action,
@@ -1300,12 +1676,16 @@ class Handler(BaseHTTPRequestHandler):
                     "name": name,
                     "gateway_ip": ip,
                     "base_url": base_url,
+                    "matched_by": match_source,
+                    "ip_changed": bool(match_source == "identity" and previous_base_url and previous_base_url != base_url),
+                    "previous_base_url": previous_base_url if match_source == "identity" and previous_base_url != base_url else "",
                     "model": node.get("model") or "",
                     "soc": node.get("soc") or "",
                     "arch": node.get("arch") or "",
                     "agent_version": node.get("agent_version") or "",
                     "lan_ip": node.get("lan_ip") or ip,
                     "lan_mac": node.get("lan_mac") or "",
+                    "bridge_id": bridge_id,
                 })
             except Exception as exc:  # noqa: BLE001
                 results.append({
@@ -1423,9 +1803,14 @@ class Handler(BaseHTTPRequestHandler):
         for node in discovered["peers"]:
             peer_base = str(node.get("base_url") or "")
             existing = existing_by_url.get(peer_base)
+            match_source = "url" if existing is not None else ""
+            if existing is None:
+                existing, match_source = _find_existing_bridge_device(node, CONFIG.get("devices", []))
             entry = dict(node)
             entry["gateway_ip"] = gateway_host_from_base_url(peer_base) or str(node.get("lan_ip") or "")
+            entry["bridge_id"] = _bridge_node_identity(node)
             entry["existing"] = existing is not None
+            entry["existing_match"] = match_source
             entry["existing_id"] = str((existing or {}).get("id") or "")
             entry["existing_name"] = str((existing or {}).get("name") or "")
             peer_entries.append(entry)
@@ -1445,12 +1830,27 @@ class Handler(BaseHTTPRequestHandler):
         elif auto_register:
             results = []
 
-        seed_info = dict(discovered.get("seed") or {})
+        raw_seed = dict(discovered.get("seed") or {})
+        seed_ident = _bridge_node_identity(raw_seed)
+        seed_mac = str(raw_seed.get("lan_mac") or "").strip().upper()
+        seed_info = dict(raw_seed)
         seed_info.update({
             "id": seed_id,
+            "device_id": seed_id,
             "name": device.get("name") or seed_id,
             "base_url": seed_base,
+            "bridge_id": seed_ident,
         })
+        if seed_ident:
+            old_ident = _normalize_bridge_identity(device.get("bridge_id"))
+            old_mac = str(device.get("lan_mac") or "").strip().upper()
+            if old_ident != seed_ident or old_mac != seed_mac:
+                try:
+                    update_device_record(seed_id, {"bridge_id": seed_ident, "lan_mac": seed_mac})
+                    device["bridge_id"] = seed_ident
+                    device["lan_mac"] = seed_mac
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Bridge 记录种子设备身份失败 %s: %s", seed_id, exc)
         STORE.append("audit", {
             "device_id": seed_id,
             "action": "bridge_auto_register" if auto_register else "bridge_discover",
@@ -1777,6 +2177,7 @@ class Handler(BaseHTTPRequestHandler):
             conntrack = system.get("conntrack") or {}
             dev = data.get("device") or {}
             wan = data.get("wan") or {}
+            topo_wan = (((enrich_wan_topology(device_id, snap) or {}).get("data") or {}).get("wan") or {})
             clients = data.get("clients", []) or []
             ppe = (data.get("hnat") or {}).get("ppe") or []
             online = data.get("online", True) is not False
@@ -1807,6 +2208,8 @@ class Handler(BaseHTTPRequestHandler):
                 "clients_total": len(clients),
                 "wan_status": wan.get("status"),
                 "wan_internet": wan.get("internet"),
+                "wan_role": topo_wan.get("role_label") or "",
+                "wan_role_note": topo_wan.get("role_note") or "",
                 "ppe": ppe_items,
             })
             if online:

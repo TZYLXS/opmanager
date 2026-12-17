@@ -1,39 +1,48 @@
 #!/bin/bash
 # QWRT管理器 opmanager - fnOS 生命周期脚本（start/stop/status/restart）
+#
+# 安全模型：
+# - 标准版 config/privilege 为 run-as=package + username/groupname=opmanager，
+#   常驻 Python 服务必须以 fnOS 专用用户 opmanager 运行，不以 root 对外提供 Web/API。
+# - root 版 config/privilege 为 run-as=root，保持原有 root 直接运行方式，供兼容旧环境。
+# - 若标准版生命周期脚本由 root 执行，仅做数据目录属主收敛，随后通过 runuser/su 降权。
 # 纯 Python 标准库服务，使用 NAS 系统 python3，无第三方依赖。
 
 APPNAME="${TRIM_APPNAME:-opmanager}"
 APPDEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
-PID_FILE="${DATA_DIR}/app.pid"
 LOG_DIR="${DATA_DIR}/logs"
+PID_FILE="${DATA_DIR}/app.pid"
 LOG_FILE="${LOG_DIR}/server.log"
 ERR_FILE="${LOG_DIR}/server.err.log"
+PRIV_FILE="${APPDEST}/config/privilege"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
-mkdir -p "${DATA_DIR}" "${LOG_DIR}" 2>/dev/null
+privilege_value() {
+  [ -f "${PRIV_FILE}" ] || return 0
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${PRIV_FILE}" 2>/dev/null | head -n 1
+}
 
-# 用户可在数据目录放置 device.env 注入路由器插件访问令牌等环境变量，例如：
-#   RM_TOKEN_QWRT_360T7='路由器 /etc/config/openwrt_manager 中的 token'
-if [ -f "${DATA_DIR}/device.env" ]; then
-  # shellcheck disable=SC1090
-  set -a
-  . "${DATA_DIR}/device.env"
-  set +a
-fi
+is_root_edition() {
+  [ -f "${PRIV_FILE}" ] && grep -Eq '"run-as"[[:space:]]*:[[:space:]]*"root"' "${PRIV_FILE}" 2>/dev/null
+}
 
-export RM_DATA_DIR="${DATA_DIR}"
-export RM_LOG_DIR="${LOG_DIR}"
-export RM_HOST="${RM_HOST:-0.0.0.0}"
-export RM_PORT="${RM_PORT:-8891}"
-export PYTHONUNBUFFERED=1
-export PYTHONIOENCODING=utf-8
+is_package_edition() {
+  [ -f "${PRIV_FILE}" ] && grep -Eq '"run-as"[[:space:]]*:[[:space:]]*"package"' "${PRIV_FILE}" 2>/dev/null
+}
 
-is_running() {
-  [ -f "${PID_FILE}" ] || return 1
-  local pid
-  pid="$(cat "${PID_FILE}" 2>/dev/null)"
-  [ -n "${pid}" ] || return 1
-  kill -0 "${pid}" 2>/dev/null
+# 标准版专用运行用户：优先取 fnOS 注入变量，其次读取 config/privilege，兜底 opmanager。
+RUN_USER="${TRIM_USERNAME:-$(privilege_value username)}"
+[ -n "${RUN_USER}" ] || RUN_USER="opmanager"
+RUN_GROUP="${TRIM_GROUPNAME:-$(privilege_value groupname)}"
+[ -n "${RUN_GROUP}" ] || RUN_GROUP="${RUN_USER}"
+
+is_root() {
+  [ "$(id -u 2>/dev/null || echo 1)" = "0" ]
+}
+
+user_exists() {
+  id "$1" >/dev/null 2>&1
 }
 
 find_python() {
@@ -44,46 +53,136 @@ find_python() {
   command -v python3 2>/dev/null
 }
 
+prepare_data_dir() {
+  mkdir -p "${DATA_DIR}" "${LOG_DIR}" 2>/dev/null || true
+
+  if is_package_edition && is_root && user_exists "${RUN_USER}"; then
+    chown -R "${RUN_USER}:${RUN_GROUP}" "${DATA_DIR}" 2>/dev/null \
+      || chown -R "${RUN_USER}" "${DATA_DIR}" 2>/dev/null || true
+  fi
+
+  if [ -f "${DATA_DIR}/device.env" ]; then
+    chmod 600 "${DATA_DIR}/device.env" 2>/dev/null || true
+  fi
+}
+
+is_running() {
+  [ -f "${PID_FILE}" ] || return 1
+  local pid
+  pid="$(cat "${PID_FILE}" 2>/dev/null)"
+  [ -n "${pid}" ] || return 1
+  kill -0 "${pid}" 2>/dev/null
+}
+
+# 前台运行服务（由 __spawn 后台化；exec 后 Python 替换 shell，PID 不变）。
+exec_server() {
+  local py
+  py="$(find_python)"
+  if [ -z "${py}" ]; then
+    echo "未找到 python3（fnOS 系统应自带 Python 3.9+）。" >&2
+    exit 127
+  fi
+  if [ ! -f "${APPDEST}/server/app/main.py" ]; then
+    echo "服务文件缺失：${APPDEST}/server/app/main.py" >&2
+    exit 1
+  fi
+
+  mkdir -p "${DATA_DIR}" "${LOG_DIR}" 2>/dev/null || true
+  cd "${APPDEST}/server" || exit 1
+
+  # 在目标用户身份下加载 device.env，避免路由器密钥进入 root 阶段环境。
+  if [ -f "${DATA_DIR}/device.env" ]; then
+    # shellcheck disable=SC1090
+    set -a
+    . "${DATA_DIR}/device.env"
+    set +a
+  fi
+
+  export RM_DATA_DIR="${DATA_DIR}"
+  export RM_LOG_DIR="${LOG_DIR}"
+  export RM_HOST="${RM_HOST:-0.0.0.0}"
+  export RM_PORT="${RM_PORT:-${TRIM_SERVICE_PORT:-8891}}"
+  export PYTHONUNBUFFERED=1
+  export PYTHONIOENCODING=utf-8
+
+  exec "${py}" -m app.main
+}
+
+# 以当前身份后台拉起服务并记录真实 Python PID。
+spawn_server() {
+  mkdir -p "${DATA_DIR}" "${LOG_DIR}" 2>/dev/null || true
+
+  nohup "${SELF}" __serve >>"${LOG_FILE}" 2>>"${ERR_FILE}" &
+  local pid=$!
+  echo "${pid}" > "${PID_FILE}"
+  sleep 1
+
+  if kill -0 "${pid}" 2>/dev/null; then
+    return 0
+  fi
+  echo "QWRT管理器启动失败，请查看 ${ERR_FILE}" >> "${ERR_FILE}"
+  rm -f "${PID_FILE}"
+  return 1
+}
+
 do_start() {
   if is_running; then
     return 0
   fi
 
-  local py
-  py="$(find_python)"
-  if [ -z "${py}" ]; then
-    echo "未找到 python3（fnOS 系统应自带 Python 3.9+）。" >> "${ERR_FILE}"
-    return 1
+  prepare_data_dir
+
+  # root 版：按 config/privilege 明确声明 root 运行，保持原有行为。
+  if is_root_edition; then
+    spawn_server
+    return $?
   fi
 
-  if [ ! -f "${APPDEST}/server/app/main.py" ]; then
-    echo "服务文件缺失：${APPDEST}/server/app/main.py" >> "${ERR_FILE}"
-    return 1
+  # 标准版：如果生命周期脚本由 root 拉起，先收敛数据目录属主再降权运行。
+  if is_root; then
+    if ! user_exists "${RUN_USER}"; then
+      echo "专用运行用户 ${RUN_USER} 不存在；为避免以 root 对外提供服务，已拒绝启动。" \
+        >> "${ERR_FILE}"
+      return 1
+    fi
+
+    local -a env_args=(
+      "TRIM_APPNAME=${APPNAME}"
+      "TRIM_APPDEST=${APPDEST}"
+      "TRIM_PKGVAR=${DATA_DIR}"
+      "TRIM_SERVICE_PORT=${TRIM_SERVICE_PORT:-}"
+      "RM_HOST=${RM_HOST:-}"
+      "RM_PORT=${RM_PORT:-}"
+    )
+
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "${RUN_USER}" -- env "${env_args[@]}" "${SELF}" __spawn
+    elif command -v su >/dev/null 2>&1; then
+      su -s /bin/bash "${RUN_USER}" -c \
+        'env TRIM_APPNAME="$1" TRIM_APPDEST="$2" TRIM_PKGVAR="$3" TRIM_SERVICE_PORT="$4" RM_HOST="$5" RM_PORT="$6" "$7" __spawn' \
+        _ "${APPNAME}" "${APPDEST}" "${DATA_DIR}" "${TRIM_SERVICE_PORT:-}" "${RM_HOST:-}" "${RM_PORT:-}" "${SELF}"
+    else
+      echo "未找到 runuser/su，无法降权到 ${RUN_USER}；拒绝以 root 启动。" >> "${ERR_FILE}"
+      return 1
+    fi
+    return $?
   fi
 
-  cd "${APPDEST}/server" || return 1
-  nohup "${py}" -m app.main >> "${LOG_FILE}" 2>> "${ERR_FILE}" &
-  echo $! > "${PID_FILE}"
-  sleep 1
-
-  if is_running; then
-    return 0
-  fi
-  echo "QWRT管理器启动失败，请查看 ${ERR_FILE}" >> "${ERR_FILE}"
-  return 1
+  # run-as=package：fnOS 已以专属用户执行本脚本。
+  spawn_server
 }
 
 do_stop() {
   if is_running; then
     local pid
     pid="$(cat "${PID_FILE}" 2>/dev/null)"
-    kill "${pid}" 2>/dev/null
+    kill "${pid}" 2>/dev/null || true
     local i=0
     while [ $i -lt 20 ] && kill -0 "${pid}" 2>/dev/null; do
       sleep 0.2
       i=$((i + 1))
     done
-    kill -9 "${pid}" 2>/dev/null
+    kill -9 "${pid}" 2>/dev/null || true
   fi
   rm -f "${PID_FILE}"
   return 0
@@ -109,6 +208,13 @@ case "${1:-}" in
       exit 0
     fi
     exit 3
+    ;;
+  __spawn)
+    spawn_server
+    exit $?
+    ;;
+  __serve)
+    exec_server
     ;;
   *)
     echo "Usage: $0 {start|stop|restart|status}"

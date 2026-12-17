@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 )
@@ -19,22 +20,26 @@ const (
 // Config 是 /etc/config/openwrt_manager 的解析结果。
 // 默认值保证配置文件缺项时仍可运行。
 type Config struct {
-	Path       string
-	Enabled    bool
-	Listen     string
-	Token      string
-	AllowWrite bool
-	LogLimit   int
+	Path                 string
+	Enabled              bool
+	Listen               string
+	Token                string
+	AllowWrite           bool
+	LogLimit             int
+	FirewallAuto         bool
+	FirewallWhitelist    []string
+	FirewallWhitelistRaw string
 }
 
 func DefaultConfig() *Config {
 	return &Config{
-		Path:       defaultConfigPath,
-		Enabled:    true,
-		Listen:     defaultListen,
-		Token:      "",
-		AllowWrite: true,
-		LogLimit:   defaultLogLimit,
+		Path:         defaultConfigPath,
+		Enabled:      true,
+		Listen:       defaultListen,
+		Token:        "",
+		AllowWrite:   true,
+		LogLimit:     defaultLogLimit,
+		FirewallAuto: true,
 	}
 }
 
@@ -78,7 +83,60 @@ func LoadConfig(path string) (*Config, error) {
 			cfg.LogLimit = n
 		}
 	}
+	if v, ok := mainSec["firewall_auto"]; ok {
+		cfg.FirewallAuto = parseUCITrue(v)
+	}
+	if v, ok := mainSec["firewall_whitelist"]; ok {
+		cfg.FirewallWhitelistRaw = strings.TrimSpace(v)
+		cfg.FirewallWhitelist = parseFirewallWhitelist(v)
+	}
 	return cfg, nil
+}
+
+// parseFirewallWhitelist 解析逗号/空白分隔的 IPv4 或 CIDR 白名单。
+// 空列表或包含 0.0.0.0/0 表示放行全部来源。
+func parseFirewallWhitelist(raw string) []string {
+	raw = strings.ReplaceAll(raw, ";", ",")
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	out := make([]string, 0, len(fields))
+	seen := map[string]bool{}
+	for _, field := range fields {
+		item := strings.TrimSpace(field)
+		if item == "" {
+			continue
+		}
+		if item == "*" || item == "0.0.0.0/0" {
+			return []string{}
+		}
+		if ip := net.ParseIP(item); ip != nil {
+			v4 := ip.To4()
+			if v4 == nil {
+				continue
+			}
+			item = v4.String() + "/32"
+		} else if ip, network, err := net.ParseCIDR(item); err == nil {
+			if ip.To4() == nil {
+				continue
+			}
+			ones, bits := network.Mask.Size()
+			if bits != 32 {
+				continue
+			}
+			if ones == 0 {
+				return []string{}
+			}
+			item = network.String()
+		} else {
+			continue
+		}
+		if !seen[item] {
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func normalizeListen(v string) string {

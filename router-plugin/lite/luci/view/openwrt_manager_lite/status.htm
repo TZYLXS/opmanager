@@ -1,0 +1,125 @@
+<%
+local sys = require "luci.sys"
+local fs = require "nixio.fs"
+local uci = require("luci.model.uci").cursor()
+
+local function esc(s)
+	s = tostring(s or "")
+	s = s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;")
+	return s
+end
+
+local function config_bool(value, default)
+	if value == nil then
+		return default
+	end
+	return not (value == "0" or value == "false" or value == "off" or value == "no")
+end
+
+local pids = {}
+local pout = sys.exec("pgrep -f '[o]pm.lua serve' 2>/dev/null") or ""
+for line in pout:gmatch("[^\r\n]+") do
+	local pid = line:match("^%s*(%d+)%s*$")
+	if pid then
+		pids[#pids + 1] = pid
+	end
+end
+
+local running = #pids > 0
+local pid = pids[1] or ""
+local enabled = config_bool(uci:get("openwrt_manager", "main", "enabled"), true)
+local listen = uci:get("openwrt_manager", "main", "listen") or "0.0.0.0:8898"
+local token = uci:get("openwrt_manager", "main", "token") or ""
+local allow_write = config_bool(uci:get("openwrt_manager", "main", "allow_write"), true)
+local firewall_auto = config_bool(uci:get("openwrt_manager", "main", "firewall_auto"), true)
+local firewall_whitelist = uci:get("openwrt_manager", "main", "firewall_whitelist") or ""
+
+local opm_raw = fs.readfile("/www/opm/opm.lua") or ""
+local version = opm_raw:match('VERSION%s*=%s*"([^"]+)"') or "-"
+
+local logs = {}
+local log_raw = fs.readfile("/tmp/opm-lite/agent.log") or ""
+for line in log_raw:gmatch("[^\r\n]+") do
+	logs[#logs + 1] = line
+end
+local tail = {}
+for i = math.max(1, #logs - 29), #logs do
+	tail[#tail + 1] = logs[i]
+end
+
+local service_text = not enabled and translate("未启用") or (running and translate("运行中") or translate("未运行"))
+%>
+<style>
+.opl-kv td{padding:3px 14px 3px 0;vertical-align:top}
+.opl-kv td:first-child{color:#666;white-space:nowrap}
+.opl-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:<%= running and '#2e7d32' or '#c62828' %>}
+.opl-log{max-height:240px;overflow:auto;background:#f7f7f7;padding:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;margin:0}
+.opl-actions{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+</style>
+<fieldset class="cbi-section">
+	<legend><%:运行状态%></legend>
+	<table class="opl-kv">
+		<tr>
+			<td><%:服务%></td>
+			<td><span id="opl-dot" class="opl-dot"></span><span id="opl-service"><%= esc(service_text) %></span></td>
+		</tr>
+		<tr><td><%:版本%></td><td><%= esc(version) %></td></tr>
+		<tr><td><%:监听地址%></td><td><%= esc(listen) %></td></tr>
+		<tr><td><%:访问令牌%></td><td><%= token ~= "" and translate("已配置") or translate("未配置（等待管理端下发）") %></td></tr>
+		<tr><td><%:写操作%></td><td><%= allow_write and translate("允许") or translate("禁止") %></td></tr>
+		<tr><td><%:自动放行防火墙%></td><td><%= firewall_auto and translate("已开启") or translate("已关闭") %></td></tr>
+		<tr><td><%:防火墙白名单%></td><td><%= firewall_whitelist ~= "" and esc(firewall_whitelist) or translate("全部来源 0.0.0.0/0") %></td></tr>
+		<tr><td><%:进程 PID%></td><td id="opl-pid"><%= esc(pid ~= "" and pid or "-") %></td></tr>
+	</table>
+	<div class="opl-actions">
+		<button type="button" class="cbi-button cbi-button-apply" onclick="oplRestart(this)"><%:重启插件服务%></button>
+		<button type="button" class="cbi-button cbi-button-action" onclick="oplRefresh(this)"><%:刷新状态与日志%></button>
+	</div>
+	<h4 style="margin-top:14px"><%:最近日志%></h4>
+	<pre id="opl-logs" class="opl-log"><%= #tail > 0 and esc(table.concat(tail, "\n")) or translate("暂无日志") %></pre>
+</fieldset>
+<script type="text/javascript">//<![CDATA[
+function oplApplyStatus(st) {
+	if (!st) return;
+	var dot = document.getElementById('opl-dot');
+	var svc = document.getElementById('opl-service');
+	var pid = document.getElementById('opl-pid');
+	var logs = document.getElementById('opl-logs');
+	if (dot) dot.style.background = st.running ? '#2e7d32' : '#c62828';
+	if (svc) svc.textContent = st.enabled === false ? '<%= translate("未启用") %>' : (st.running ? '<%= translate("运行中") %>' : '<%= translate("未运行") %>');
+	if (pid) pid.textContent = st.pid || '-';
+	if (logs) {
+		if (st.logs && st.logs.length) logs.textContent = st.logs.join('\n');
+		else logs.textContent = '<%= translate("暂无日志") %>';
+	}
+}
+function oplFetch(url, cb) {
+	var xhr = new XMLHttpRequest();
+	xhr.open('GET', url, true);
+	xhr.onreadystatechange = function() {
+		if (xhr.readyState === 4 && xhr.status === 200) {
+			var data = null;
+			try { data = JSON.parse(xhr.responseText); } catch (e) {}
+			if (cb) cb(data);
+		}
+	};
+	xhr.send();
+}
+function oplRefresh(btn) {
+	if (btn) btn.disabled = true;
+	oplFetch('<%=url([[admin]], [[services]], [[openwrt_manager_lite]], [[status]])%>', function(st) {
+		if (btn) btn.disabled = false;
+		oplApplyStatus(st);
+	});
+}
+function oplRestart(btn) {
+	if (btn) btn.disabled = true;
+	if (btn) btn.textContent = '<%= translate("正在重启…") %>';
+	oplFetch('<%=url([[admin]], [[services]], [[openwrt_manager_lite]], [[restart]])%>', function() {
+		setTimeout(function() { location.reload(); }, 1200);
+	});
+}
+XHR.poll(5, '<%=url([[admin]], [[services]], [[openwrt_manager_lite]], [[status]])%>', null, function(x, data) {
+	oplApplyStatus(data);
+});
+//]]></script>

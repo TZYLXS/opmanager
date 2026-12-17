@@ -102,6 +102,7 @@ class Monitor:
 
         if isinstance(data, dict):
             self._sync_device_name(device_id, data)
+            self._sync_device_identity(device_id, data)
 
         snapshot = {
             "ts": now_iso(),
@@ -158,7 +159,7 @@ class Monitor:
         return not value or bool(GENERIC_DEVICE_NAME_RE.match(value))
 
     def _sync_device_name(self, device_id: str, data: dict[str, Any]) -> None:
-        """把页面默认生成的“新路由-IP”等通用名同步为路由器上报的型号/主机名。"""
+        """把“新路由-IP”以及 Bridge 自动发现时沿用主机名的设备名同步为路由器型号。"""
         device_data = data.get("device") if isinstance(data.get("device"), dict) else {}
         candidate = str(device_data.get("model") or device_data.get("hostname") or "").strip()[:64]
         if not candidate:
@@ -170,7 +171,13 @@ class Monitor:
         if target is None:
             return
         current = str(target.get("name") or "").strip()
-        if current == candidate or not self._is_generic_name(current):
+        hostname = str(device_data.get("hostname") or "").strip()
+        auto_bridge_name = (
+            str(target.get("note") or "") == "Bridge 自动发现"
+            and hostname != ""
+            and current == hostname
+        )
+        if current == candidate or not (self._is_generic_name(current) or auto_bridge_name):
             return
         try:
             update_device_record(device_id, {"name": candidate})
@@ -183,6 +190,72 @@ class Monitor:
             adapter.name = candidate
         device_data["name"] = candidate
         logger.info("设备名称已同步：%s %s -> %s", device_id, current or "(空)", candidate)
+
+    @staticmethod
+    def _normalize_identity(value: object) -> str:
+        return str(value or "").strip().upper().replace(":", "").replace("-", "")
+
+    @staticmethod
+    def _normalize_mac(value: object) -> str:
+        raw = str(value or "").strip().upper().replace("-", ":")
+        compact = raw.replace(":", "")
+        if len(compact) != 12 or any(ch not in "0123456789ABCDEF" for ch in compact):
+            return ""
+        return ":".join(compact[i:i + 2] for i in range(0, 12, 2))
+
+    def _sync_device_identity(self, device_id: str, data: dict[str, Any]) -> None:
+        """每次巡检成功后自动同步节点的 Bridge 身份（LAN MAC / bridge_id）。"""
+        device_data = data.get("device") if isinstance(data.get("device"), dict) else {}
+        mac = self._normalize_mac(device_data.get("mac") or device_data.get("lan_mac"))
+        if not mac:
+            return
+        bridge_id = self._normalize_identity(mac)
+        target = next(
+            (d for d in self.config.get("devices", []) if str(d.get("id", "")) == device_id),
+            None,
+        )
+        if target is None:
+            return
+        old_bridge_id = self._normalize_identity(target.get("bridge_id") or target.get("lan_mac"))
+        old_mac = self._normalize_mac(target.get("lan_mac"))
+        if old_bridge_id == bridge_id and old_mac == mac:
+            return
+        # 新身份已被其他设备占用时只告警，不覆盖配置，避免两台设备身份撞车。
+        for other in self.config.get("devices", []):
+            other_id = str(other.get("id", ""))
+            if other_id == device_id:
+                continue
+            other_ident = self._normalize_identity(other.get("bridge_id") or other.get("lan_mac"))
+            if other_ident and other_ident == bridge_id:
+                logger.warning(
+                    "跳过节点身份自动更新 %s：LAN MAC %s 已被设备 %s 占用",
+                    device_id, mac, other_id or "(unknown)",
+                )
+                return
+        try:
+            update_device_record(device_id, {"bridge_id": bridge_id, "lan_mac": mac})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("同步节点身份失败 %s: %s", device_id, exc)
+            return
+        target["bridge_id"] = bridge_id
+        target["lan_mac"] = mac
+        logger.info("节点身份已自动同步：%s %s/%s -> %s/%s",
+                    device_id, old_bridge_id or "-", old_mac or "-", bridge_id, mac)
+        try:
+            self.store.append("audit", {
+                "device_id": device_id,
+                "action": "sync_identity",
+                "params": {
+                    "bridge_id": bridge_id,
+                    "lan_mac": mac,
+                    "previous_bridge_id": old_bridge_id,
+                    "previous_lan_mac": old_mac,
+                },
+                "source": "monitor",
+                "status": "success",
+            })
+        except Exception:  # noqa: BLE001
+            pass
 
     def latest(self, device_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:

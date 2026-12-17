@@ -159,6 +159,36 @@ return view.extend({
 		o.placeholder = '200';
 		o.description = _('供 LuCI「查看日志」读取的最近日志行数。');
 
+		o = s.option(form.Flag, 'firewall_auto', _('启动时自动放行防火墙'));
+		o.default = '1';
+		o.rmempty = false;
+		o.description = _('开启后插件启动时会自动在 OpenWrt 防火墙创建 TCP 8898 放行规则，并随配置更新；关闭时会清理本插件创建的规则。');
+
+		o = s.option(form.Value, 'firewall_whitelist', _('防火墙来源白名单'));
+		o.placeholder = _('留空表示放行 0.0.0.0/0');
+		o.rmempty = false;
+		o.description = _('可选，填 IP 或 CIDR，多个用逗号分隔（如 10.5.4.70,192.168.1.0/24）。留空表示放行所有来源（0.0.0.0/0）；填写后只放行白名单来源，同时 HTTP 接口也只接受这些来源。');
+		o.validate = function(section, value) {
+			value = (value || '').trim();
+			if (!value)
+				return true;
+			var items = value.split(/[,\s]+/).filter(Boolean);
+			for (var i = 0; i < items.length; i++) {
+				var item = items[i];
+				if (item === '*' || item === '0.0.0.0/0')
+					continue;
+				var m = item.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/);
+				if (!m)
+					return _('白名单格式示例：10.5.4.70,192.168.1.0/24');
+				for (var j = 1; j <= 4; j++)
+					if (parseInt(m[j], 10) > 255)
+						return _('白名单 IP 无效：') + item;
+				if (m[5] !== undefined && parseInt(m[5], 10) > 32)
+					return _('白名单 CIDR 掩码无效：') + item;
+			}
+			return true;
+		};
+
 		var formNode = m.render();
 		return Promise.resolve(formNode).then(function(node) {
 			return E('div', {}, [ self.renderStatus(st), node ]);

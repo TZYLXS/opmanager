@@ -54,4 +54,46 @@ o.placeholder = "200"
 o.datatype = "uinteger"
 o.description = translate("供状态页读取的最近日志行数。")
 
+o = s:option(Flag, "firewall_auto", translate("启动时自动放行防火墙"))
+o.default = "1"
+o.rmempty = false
+o.description = translate("开启后插件启动时会自动在 OpenWrt 防火墙创建 TCP 8898 放行规则，并随配置更新；关闭时会清理本插件创建的规则。")
+
+o = s:option(Value, "firewall_whitelist", translate("防火墙来源白名单"))
+o.default = ""
+o.placeholder = translate("留空表示放行 0.0.0.0/0")
+o.rmempty = false
+o.description = translate("可选，填 IP 或 CIDR，多个用逗号分隔（如 10.5.4.70,192.168.1.0/24）。留空表示放行所有来源（0.0.0.0/0）；填写后只放行白名单来源，同时 HTTP 接口也只接受这些来源。")
+o.validate = function(self, value)
+	value = (value or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if value == "" then
+		return ""
+	end
+	for item in value:gmatch("[^,%s]+") do
+		if item == "*" or item == "0.0.0.0/0" then
+			return value
+		end
+		local ip, prefix = item:match("^(%d+%.%d+%.%d+%.%d+)/(%d+)$")
+		if ip then
+			if tonumber(prefix) > 32 then
+				return nil, translate("白名单 CIDR 掩码无效：") .. item
+			end
+			for oct in ip:gmatch("%d+") do
+				if tonumber(oct) > 255 then
+					return nil, translate("白名单 IP 无效：") .. item
+				end
+			end
+		elseif not item:match("^%d+%.%d+%.%d+%.%d+$") then
+			return nil, translate("白名单格式示例：10.5.4.70,192.168.1.0/24")
+		else
+			for oct in item:gmatch("%d+") do
+				if tonumber(oct) > 255 then
+					return nil, translate("白名单 IP 无效：") .. item
+				end
+			end
+		end
+	end
+	return value
+end
+
 return m
