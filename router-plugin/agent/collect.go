@@ -51,6 +51,9 @@ type boardResponse struct {
 }
 
 func collectSnapshot(cfg *Config) *Snapshot {
+	if isMerlinPlatform() {
+		return collectMerlinSnapshot(cfg)
+	}
 	snap := &Snapshot{
 		OK:          true,
 		CollectedAt: time.Now().Format(time.RFC3339),

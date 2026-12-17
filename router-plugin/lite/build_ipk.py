@@ -10,11 +10,11 @@ BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
 DIST = ROOT.parent / "dist"
 PKG_NAME = "openwrt-manager-lite"
-PKG_VERSION = "1.3.8"
+PKG_VERSION = "1.3.9"
 MAINTAINER = "QWRT Manager <openwrt-manager@local>"
 DESCRIPTION = (
     "QWRT 管理器精简路由插件（Lua + LuCI）：零二进制，监听 8898，"
-    "兼容管理端状态采集、应用列表读取、Wi-Fi 配置与 Bridge 菊花链发现注册，"
+    "兼容管理端状态采集、应用列表读取与删除、Wi-Fi 配置与 Bridge 菊花链发现注册，"
     "启动自动维护防火墙 8898 放行与来源白名单，"
     "流量统计存于 /tmp 并回写 NAS 管理端，"
     "并在 LuCI 服务菜单提供状态查看与配置页面。"

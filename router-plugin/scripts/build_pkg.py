@@ -31,7 +31,7 @@ LUCI = ROOT / "openwrt" / "luci-app-openwrt-manager"
 AGENT = ROOT / "agent"
 
 PKG_NAME = "luci-app-openwrt-manager"
-PKG_VERSION = "1.3.6"
+PKG_VERSION = "1.3.7"
 PKG_RELEASE = "1"
 MAINTAINER = "QWRT Manager <openwrt-manager@local>"
 DESCRIPTION = ("QWRT管理器路由插件：向飞牛 NAS 暴露 OpenWRT/QWRT 状态（路由器型号、处理器/SoC、系统版本、"
@@ -117,6 +117,14 @@ def build_go_binaries():
         cmd = [go, "build", "-trimpath", "-ldflags", "-s -w", "-o", str(out), "."]
         log("编译 %s：GOOS=linux GOARCH=%s" % (a["name"], a["goarch"]))
         subprocess.check_call(cmd, cwd=str(AGENT), env=e)
+    # 梅林老固件（如 R7000 2.6.36 / BCM4709 无 VFP 标志）需要 GOARM=5，单独输出二进制。
+    merlin_out = DIST / "bin" / (BINARY + "-linux-armv7-merlin")
+    e = dict(env)
+    e["GOARCH"] = "arm"
+    e["GOARM"] = "5"
+    cmd = [go, "build", "-trimpath", "-ldflags", "-s -w", "-o", str(merlin_out), "."]
+    log("编译 armv7-merlin（GOARM=5，兼容 R7000 梅林）：GOOS=linux GOARCH=arm")
+    subprocess.check_call(cmd, cwd=str(AGENT), env=e)
     log("Go 交叉编译完成")
 
 

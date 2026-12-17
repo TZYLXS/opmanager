@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,7 @@ type packageItem struct {
 }
 
 var reApkPkgVersion = regexp.MustCompile(`^(.+?)-(\d[^\s]*)$`)
+var rePackageName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._-]{0,127}$`)
 
 func detectPackageManager() string {
 	if lookPath("opkg") != "" {
@@ -40,11 +42,54 @@ func splitApkPkgVersion(token string) (string, string) {
 	return token, ""
 }
 
+func parseOpkgStatusPackages(raw string) []packageItem {
+	out := make([]packageItem, 0)
+	seen := map[string]bool{}
+	cur := map[string]string{}
+	flush := func() {
+		name := strings.TrimSpace(cur["package"])
+		status := strings.ToLower(cur["status"])
+		if name != "" && !seen[name] && (status == "" || strings.Contains(status, "installed")) {
+			seen[name] = true
+			out = append(out, packageItem{
+				Name:        name,
+				Version:     strings.TrimSpace(cur["version"]),
+				Arch:        strings.TrimSpace(cur["architecture"]),
+				Description: truncate(strings.TrimSpace(cur["description"]), 200),
+			})
+		}
+		cur = map[string]string{}
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		if k, v, ok := strings.Cut(line, ":"); ok {
+			key := strings.ToLower(strings.TrimSpace(k))
+			if _, exists := cur[key]; !exists {
+				cur[key] = v
+			}
+		}
+	}
+	flush()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 func listInstalledPackages() (string, []packageItem, error) {
 	manager := detectPackageManager()
 	out := make([]packageItem, 0)
 	switch manager {
 	case "opkg":
+		if data, err := os.ReadFile("/usr/lib/opkg/status"); err == nil && len(data) > 0 {
+			items := parseOpkgStatusPackages(string(data))
+			if len(items) > 0 {
+				out = items
+				return manager, out, nil
+			}
+		}
 		raw, errOut, err := runCommand(10*time.Second, "opkg", "list-installed")
 		if err != nil {
 			return manager, nil, fmt.Errorf("读取 opkg 软件包列表失败: %v %s", err, truncate(errOut, 160))
@@ -105,6 +150,9 @@ func listInstalledPackages() (string, []packageItem, error) {
 			out = append(out, packageItem{Name: name, Version: version, Arch: arch, Description: truncate(desc, 200)})
 		}
 	default:
+		if isMerlinPlatform() {
+			return "merlin", []packageItem{}, nil
+		}
 		return "", nil, fmt.Errorf("未在路由器上找到 opkg 或 apk 包管理器")
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -255,5 +303,88 @@ func (s *Server) handlePackageInstall(w http.ResponseWriter, r *http.Request) {
 		"bytes":     len(data),
 		"output":    truncate(strings.TrimSpace(out+"\n"+errOut), 4000),
 		"took_ms":   took,
+	})
+}
+
+func (s *Server) handlePackageRemove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "code": "method_not_allowed", "error": "只支持 POST"})
+		return
+	}
+	if !s.cfg.AllowWrite {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "code": "write_disabled", "error": "插件配置已关闭写操作（allow_write=0）"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "bad_request", "error": "请求体不是合法 JSON: " + err.Error()})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "missing_name", "error": "缺少应用包名"})
+		return
+	}
+	if !rePackageName.MatchString(name) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "invalid_name", "error": "应用包名不合法（仅允许字母、数字、+._-）"})
+		return
+	}
+	manager := detectPackageManager()
+	if manager == "" {
+		if isMerlinPlatform() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "no_package_manager", "error": "ASUSWRT-Merlin 平台未提供 opkg/apk 卸载接口"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "no_package_manager", "error": "未在路由器上找到 opkg 或 apk 包管理器"})
+		return
+	}
+	bin := lookPath(manager)
+	if bin == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "no_package_manager", "error": "路由器缺少 " + manager + " 包管理器"})
+		return
+	}
+	start := time.Now()
+	var out, errOut string
+	var cmdErr error
+	if manager == "opkg" {
+		out, errOut, cmdErr = runCommand(90*time.Second, bin, "remove", name)
+	} else {
+		out, errOut, cmdErr = runCommand(90*time.Second, bin, "del", name)
+	}
+	took := time.Since(start).Milliseconds()
+	rec := actionAudit{
+		Time:   time.Now().Format(time.RFC3339),
+		Action: "remove_package",
+		Params: redactParams(map[string]any{"name": name, "manager": manager}),
+		OK:     cmdErr == nil,
+		TookMs: took,
+		Remote: r.RemoteAddr,
+	}
+	if cmdErr != nil {
+		msg := strings.TrimSpace(firstNonEmpty(errOut, out, cmdErr.Error()))
+		rec.Error = truncate(msg, 300)
+		appendActionAudit(rec)
+		logf("WARN", "remove package %s failed (%dms): %s", name, took, truncate(msg, 200))
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":      false,
+			"code":    "remove_failed",
+			"error":   "卸载应用失败: " + truncate(msg, 500),
+			"output":  truncate(out+"\n"+errOut, 4000),
+			"manager": manager,
+		})
+		return
+	}
+	appendActionAudit(rec)
+	logf("INFO", "remove package %s ok (%dms) manager=%s", name, took, manager)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"removed": true,
+		"package": name,
+		"manager": manager,
+		"output":  truncate(strings.TrimSpace(out+"\n"+errOut), 4000),
+		"took_ms": took,
 	})
 }

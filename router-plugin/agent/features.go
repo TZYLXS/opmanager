@@ -10,16 +10,17 @@ import (
 
 // USBWANConfigInfo 描述路由器的 USB_WAN 配置与运行状态。
 type USBWANConfigInfo struct {
-	Supported  bool   `json:"supported"`
-	Configured bool   `json:"configured"`
-	Section    string `json:"section"`
-	Ifname     string `json:"ifname"`
-	Proto      string `json:"proto"`
-	Mode       string `json:"mode"`
-	Auto       bool   `json:"auto"`
-	Present    bool   `json:"present"`
-	Link       string `json:"link"`
-	Driver     string `json:"driver"`
+	Supported    bool   `json:"supported"`
+	Configurable bool   `json:"configurable"`
+	Configured   bool   `json:"configured"`
+	Section      string `json:"section"`
+	Ifname       string `json:"ifname"`
+	Proto        string `json:"proto"`
+	Mode         string `json:"mode"`
+	Auto         bool   `json:"auto"`
+	Present      bool   `json:"present"`
+	Link         string `json:"link"`
+	Driver       string `json:"driver"`
 }
 
 // NetFeatureInfo 描述路由器的转发/加速与 TCP 拥塞控制能力。
@@ -190,12 +191,13 @@ func readUSBWANSpeed(ifname string) *int {
 // readUSBWANConfig 读取 USB_WAN UCI 配置与当前接口状态。
 func readUSBWANConfig(netCfg *uciShowConfig) USBWANConfigInfo {
 	info := USBWANConfigInfo{
-		Supported: packageInstalled("kmod-usb-net-rndis"),
-		Section:   "USB_WAN",
-		Ifname:    "usb0",
-		Proto:     "dhcp",
-		Mode:      "dhcp",
-		Link:      "absent",
+		Supported:    packageInstalled("kmod-usb-net-rndis"),
+		Configurable: true,
+		Section:      "USB_WAN",
+		Ifname:       "usb0",
+		Proto:        "dhcp",
+		Mode:         "dhcp",
+		Link:         "absent",
 	}
 	if !info.Supported && sysfsExists("/sys/class/net/usb0") {
 		// 已经出现 usb0 说明 RNDIS 驱动已加载；仍以包探测为主，这里兼容 apk 发行版。

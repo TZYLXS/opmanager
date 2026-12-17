@@ -3,12 +3,15 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import inspect
+import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -266,6 +269,271 @@ def default_device_id() -> str | None:
     return None
 
 
+def _run_local_cmd(args: list[str], timeout: float = 15.0) -> tuple[int, str, str]:
+    try:
+        cp = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return cp.returncode, (cp.stdout or "").strip(), (cp.stderr or "").strip()
+    except FileNotFoundError:
+        return 127, "", f"未找到命令: {args[0]}"
+    except Exception as exc:  # noqa: BLE001
+        return 1, "", str(exc)
+
+
+def _device_host(device: dict) -> str:
+    for key in ("base_url", "gateway_ip"):
+        raw = str(device.get(key) or "").strip()
+        if not raw:
+            continue
+        parsed = urlparse(raw if "://" in raw else "http://" + raw)
+        if parsed.hostname:
+            return parsed.hostname
+    return ""
+
+
+def _device_port(device: dict) -> int:
+    raw = str(device.get("base_url") or "").strip()
+    if raw:
+        parsed = urlparse(raw if "://" in raw else "http://" + raw)
+        if parsed.port:
+            return int(parsed.port)
+    return 8898
+
+
+def _active_wifi_links() -> list[dict]:
+    rc, out, _err = _run_local_cmd(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
+    if rc != 0:
+        return []
+    links: list[dict] = []
+    for line in out.splitlines():
+        parts: list[str] = []
+        cur: list[str] = []
+        escaped = False
+        for ch in line:
+            if escaped:
+                cur.append(ch)
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == ":" and len(parts) < 3:
+                parts.append("".join(cur))
+                cur = []
+            else:
+                cur.append(ch)
+        parts.append("".join(cur))
+        if len(parts) < 4:
+            continue
+        dev, typ, state, conn = parts[0], parts[1], parts[2], parts[3]
+        if typ != "wifi" or not state.startswith("connected") or not conn:
+            continue
+        _rc, ipout, _ = _run_local_cmd(["ip", "-o", "-4", "addr", "show", "dev", dev])
+        networks: list[ipaddress.IPv4Network] = []
+        for l in ipout.splitlines():
+            m = re.search(r"\binet\s+([0-9.]+)/([0-9]+)", l)
+            if not m:
+                continue
+            try:
+                iface = ipaddress.ip_interface(f"{m.group(1)}/{m.group(2)}")
+                if isinstance(iface.network, ipaddress.IPv4Network):
+                    networks.append(iface.network)
+            except ValueError:
+                pass
+        gateway = ""
+        _rc, gwo, _ = _run_local_cmd(["nmcli", "-g", "IP4.GATEWAY", "device", "show", dev])
+        for token in gwo.replace(" ", "\n").splitlines():
+            if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", token.strip()):
+                gateway = token.strip()
+                break
+        links.append({"device": dev, "connection": conn, "networks": networks, "gateway": gateway})
+    return links
+
+
+def _active_wifi_ssid(dev: str) -> str:
+    rc, out, _err = _run_local_cmd(["nmcli", "-t", "-f", "DEVICE,ACTIVE,SSID", "device", "wifi"])
+    if rc != 0:
+        return ""
+    for line in out.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[0] == dev and parts[1] == "yes":
+            return parts[2]
+    return ""
+
+
+def _apply_nas_wifi_profile(plan: dict) -> dict:
+    """把新的 SSID/加密/密码写入 NAS 当前使用的 NetworkManager 无线配置。"""
+    result: dict = {
+        "updated": False,
+        "device": plan.get("device"),
+        "connection": plan.get("connection"),
+        "ssid": plan.get("ssid"),
+        "warnings": [],
+    }
+    conn = str(plan.get("connection") or "")
+    ssid = str(plan.get("ssid") or "")
+    enc = str(plan.get("encryption") or "").strip().lower()
+    key = str(plan.get("key") or "")
+    if not conn or (not ssid and not enc and not key):
+        return result
+    args = ["nmcli", "connection", "modify", conn, "connection.autoconnect", "yes"]
+    if ssid:
+        args += ["802-11-wireless.ssid", ssid]
+    if enc and enc != "none":
+        if len(key) < 8:
+            result["warnings"].append("新密码长度不足，未更新 NAS 无线配置")
+            return result
+        key_mgmt = "sae" if "sae" in enc else "wpa-psk"
+        args += ["802-11-wireless-security.key-mgmt", key_mgmt,
+                 "802-11-wireless-security.psk", key]
+    if len(args) > 5:
+        rc, out, err = _run_local_cmd(args)
+        if rc != 0:
+            msg = (err or out or "nmcli modify 失败").replace(key, "***") if key else (err or out or "nmcli modify 失败")
+            result["warnings"].append(f"更新 NAS 无线配置失败：{msg[:240]}")
+            return result
+        result["updated"] = True
+    if enc == "none":
+        _rc, sec_out, _ = _run_local_cmd(
+            ["nmcli", "-g", "802-11-wireless-security.key-mgmt", "connection", "show", conn]
+        )
+        sec = sec_out.strip()
+        if sec and sec not in {"--"}:
+            rc, out, err = _run_local_cmd(
+                ["nmcli", "connection", "modify", conn, "remove", "802-11-wireless-security"]
+            )
+            if rc != 0:
+                result["warnings"].append(f"清除 NAS 无线加密配置失败：{(err or out)[:240]}")
+            else:
+                result["updated"] = True
+    _rc, ssid_out, _ = _run_local_cmd(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", conn])
+    verified = ssid_out.strip()
+    if verified:
+        result["verified_ssid"] = verified
+    if ssid and verified and verified != ssid:
+        result["warnings"].append(f"NAS 无线配置 SSID 校验不一致：当前为 {verified}")
+    return result
+
+
+def _prepare_nas_wifi_profile(targets: list[dict], profile: dict) -> dict | None:
+    links = _active_wifi_links()
+    if not links:
+        return None
+    ssid = str(profile.get("ssid") or "").strip()
+    enc = str(profile.get("encryption") or "").strip().lower()
+    key = str(profile.get("key") or "")
+    if not ssid and not enc and not key:
+        return None
+    target_ips: list[tuple[dict, ipaddress.IPv4Address]] = []
+    for device in targets:
+        host = _device_host(device)
+        if not host:
+            continue
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            continue
+        if isinstance(ip, ipaddress.IPv4Address):
+            target_ips.append((device, ip))
+    matched_link = None
+    matched_targets: list[dict] = []
+    for link in links:
+        hits = [d for d, ip in target_ips if any(ip in net for net in link["networks"])]
+        if hits:
+            matched_link = link
+            matched_targets = hits
+            break
+    if not matched_link:
+        return None
+    gateway_ip = str(matched_link.get("gateway") or "")
+    if not gateway_ip:
+        for net in matched_link["networks"]:
+            if isinstance(net, ipaddress.IPv4Network) and net.num_addresses > 2:
+                gateway_ip = str(net.network_address + 1)
+                break
+    gateway_ids = [str(d.get("id") or "") for d in matched_targets if _device_host(d) == gateway_ip]
+    if not gateway_ids:
+        # 本次目标设备不是 NAS 当前无线所连的网关（例如只修改下游路由器的 Wi-Fi），无需改 NAS 配置。
+        return None
+    plan = {
+        "device": matched_link["device"],
+        "connection": matched_link["connection"],
+        "old_ssid": _active_wifi_ssid(matched_link["device"]),
+        "ssid": ssid,
+        "encryption": enc,
+        "key": key,
+        "gateway_ip": gateway_ip,
+        "gateway_ids": gateway_ids,
+        "target_ids": [str(d.get("id") or "") for d in matched_targets],
+    }
+    applied = _apply_nas_wifi_profile(plan)
+    plan.update(applied)
+    return plan
+
+
+def _wait_for_nas_wifi_reconnect(plan: dict | None, device: dict, timeout: float = 45.0) -> dict | None:
+    if not plan or not plan.get("updated"):
+        return None
+    device_id = str(device.get("id") or "")
+    if device_id not in plan.get("gateway_ids", []):
+        return None
+    host = _device_host(device)
+    port = _device_port(device)
+    ssid = str(plan.get("ssid") or "")
+    old_ssid = str(plan.get("old_ssid") or "")
+    dev = str(plan.get("device") or "")
+    conn = str(plan.get("connection") or "")
+    started = time.time()
+    deadline = started + timeout
+    time.sleep(2.5)
+    force_tries = 0
+    last_ssid = ""
+    while time.time() < deadline:
+        active = _active_wifi_ssid(dev) if dev else ""
+        last_ssid = active
+        if ssid and active and active != ssid:
+            # AP 尚未切换完成，继续等待；避免在旧连接仍可用时误判已恢复。
+            time.sleep(1.0)
+            continue
+        if not active and dev and conn and force_tries < 4:
+            _run_local_cmd(["nmcli", "connection", "up", conn, "ifname", dev], timeout=15.0)
+            force_tries += 1
+        elif ssid and active == old_ssid and old_ssid and ssid != old_ssid and force_tries == 0:
+            # 若路由器早已切换但 NM 仍显示旧 SSID，尝试触发一次重连。
+            if time.time() - started > 6.0:
+                _run_local_cmd(["nmcli", "connection", "up", conn, "ifname", dev], timeout=15.0)
+                force_tries += 1
+        if host:
+            try:
+                with socket.create_connection((host, port), timeout=1.5):
+                    return {
+                        "connected": True,
+                        "waited_ms": int((time.time() - started) * 1000),
+                        "active_ssid": active,
+                    }
+            except OSError:
+                pass
+        time.sleep(1.0)
+    return {
+        "connected": False,
+        "waited_ms": int((time.time() - started) * 1000),
+        "active_ssid": last_ssid,
+        "warning": f"等待 NAS 无线重连超时（目标 SSID: {ssid or '-'}）",
+    }
+
+
+def _call_set_wifi_unified(adapter, params: dict, between_bands=None):
+    method = getattr(adapter, "set_wifi_unified", None)
+    if method is None:
+        if hasattr(adapter, "set_wifi"):
+            return adapter.set_wifi(params)
+        return adapter.perform("set_wifi", params)
+    if between_bands is not None:
+        try:
+            if "between_bands" in inspect.signature(method).parameters:
+                return method(params, between_bands=between_bands)
+        except (TypeError, ValueError):
+            pass
+    return method(params)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"OpenWrtManager/{__version__}"
 
@@ -386,6 +654,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/packages":
+            if query.get("scope") == "all" or query.get("device_id") == "__all__":
+                self._handle_packages_all()
+                return
             device_id = self._device_id(query)
             if not device_id:
                 self._json(404, {"ok": False, "error": "没有可用设备"})
@@ -396,6 +667,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 result = adapter.list_packages()
+                snap = MONITOR.latest(device_id) or {}
+                device_arch = str(
+                    ((snap.get("data") or {}).get("device") or {}).get("arch") or ""
+                ).strip()
+                if isinstance(result, dict) and isinstance(result.get("packages"), list):
+                    patched = []
+                    for pkg in result["packages"]:
+                        if isinstance(pkg, dict):
+                            pkg = dict(pkg)
+                            if not pkg.get("arch") and device_arch:
+                                pkg["arch"] = device_arch
+                                pkg["arch_inferred"] = True
+                        patched.append(pkg)
+                    result = {**result, "packages": patched}
                 self._json(200, {"ok": True, "device_id": device_id, **result})
             except AuthError as exc:
                 self._json(401, {"ok": False, "code": "auth_error", "error": str(exc)})
@@ -511,6 +796,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/packages/install-batch":
             self._handle_package_install_batch(body)
+            return
+        if path == "/api/packages/uninstall":
+            self._handle_package_uninstall(body)
             return
         if path == "/api/reports/weekly":
             self._handle_report_generate(body)
@@ -946,12 +1234,18 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "results": results, "success": success, "failed": failed})
 
     @staticmethod
-    def _validate_wifi_profiles(body: dict) -> list[dict[str, str]]:
+    def _validate_wifi_profiles(body: dict) -> list[dict[str, object]]:
         allowed_enc = {"none", "psk", "psk2", "psk-mixed", "sae", "sae-mixed"}
         enc_alias = {
             "open": "none", "off": "none", "wpa2": "psk2", "wpa3": "sae",
             "wpa2/wpa3": "sae-mixed", "wpa2+wpa3": "sae-mixed", "psk2+sae": "sae-mixed",
         }
+
+        def truthy(value: object) -> bool:
+            if isinstance(value, bool):
+                return value
+            return str(value or "").strip().lower() in {"1", "true", "on", "yes", "开启"}
+
         raw_profiles: list[tuple[str, dict]] = []
         for key, band in (("wifi_24", "2.4G"), ("wifi_5", "5G")):
             item = body.get(key)
@@ -961,42 +1255,66 @@ class Handler(BaseHTTPRequestHandler):
             for item in body["profiles"]:
                 if isinstance(item, dict) and item.get("enabled", True) is not False:
                     raw_profiles.append((str(item.get("band") or "").strip(), item))
+        smart_flag = truthy(body.get("smart_connect"))
+        if smart_flag and not raw_profiles:
+            raw_profiles.append(("both", {
+                "band": "both",
+                "ssid": body.get("ssid"),
+                "encryption": body.get("encryption"),
+                "key": body.get("key"),
+            }))
         if not raw_profiles:
             raise ValueError("至少填写 2.4G 或 5G 一组 Wi-Fi 配置")
 
-        profiles: list[dict[str, str]] = []
+        unified_declared = smart_flag or any(
+            truthy(item.get("smart_connect")) or band.strip().lower() in {"both", "all", "dual", "双频合一"}
+            for band, item in raw_profiles
+        )
+        if unified_declared and len(raw_profiles) != 1:
+            raise ValueError("双频合一模式只能提交一套统一的 2.4G / 5G SSID、加密与密码配置")
+
+        profiles: list[dict[str, object]] = []
         seen_bands: set[str] = set()
         for fallback_band, item in raw_profiles:
-            band = str(item.get("band") or fallback_band).strip().upper()
-            if band == "2.4G":
-                band = "2.4G"
-            elif band == "5G":
-                band = "5G"
+            unified_item = unified_declared
+            if unified_item:
+                band = "both"
+                label = "双频合一"
             else:
-                raise ValueError("频段仅支持 2.4G / 5G")
+                band = str(item.get("band") or fallback_band).strip().upper()
+                if band == "2.4G":
+                    band = "2.4G"
+                elif band == "5G":
+                    band = "5G"
+                else:
+                    raise ValueError("频段仅支持 2.4G / 5G")
+                label = band
             if band in seen_bands:
                 raise ValueError(f"频段 {band} 配置重复")
             seen_bands.add(band)
             ssid = str(item.get("ssid") or "").strip()
             if not ssid:
-                raise ValueError(f"{band} Wi-Fi 名称不能为空")
+                raise ValueError(f"{label} Wi-Fi 名称不能为空")
             if len(ssid) > 32 or len(ssid.encode("utf-8")) > 32:
-                raise ValueError(f"{band} Wi-Fi 名称不能超过 32 字节")
+                raise ValueError(f"{label} Wi-Fi 名称不能超过 32 字节")
             if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in ssid):
-                raise ValueError(f"{band} Wi-Fi 名称不能包含控制字符")
+                raise ValueError(f"{label} Wi-Fi 名称不能包含控制字符")
             raw_enc = str(item.get("encryption") or "psk2").strip().lower()
             encryption = enc_alias.get(raw_enc, raw_enc)
             if encryption not in allowed_enc:
-                raise ValueError(f"{band} 不支持的加密方式：{raw_enc}（可选 none/psk/psk2/psk-mixed/sae/sae-mixed）")
+                raise ValueError(f"{label} 不支持的加密方式：{raw_enc}（可选 none/psk/psk2/psk-mixed/sae/sae-mixed）")
             key = "" if item.get("key") is None else str(item.get("key"))
             if encryption == "none":
                 key = ""
             else:
                 if len(key) < 8 or len(key) > 63:
-                    raise ValueError(f"{band} Wi-Fi 密码长度必须在 8-63 个字符之间")
+                    raise ValueError(f"{label} Wi-Fi 密码长度必须在 8-63 个字符之间")
                 if any(ord(ch) < 32 or ord(ch) > 126 for ch in key):
-                    raise ValueError(f"{band} Wi-Fi 密码只能包含可打印 ASCII 字符")
-            profiles.append({"band": band, "ssid": ssid, "encryption": encryption, "key": key})
+                    raise ValueError(f"{label} Wi-Fi 密码只能包含可打印 ASCII 字符")
+            profile: dict[str, object] = {"band": band, "ssid": ssid, "encryption": encryption, "key": key}
+            if unified_item:
+                profile["smart_connect"] = True
+            profiles.append(profile)
         return profiles
 
     def _handle_wifi_batch(self, body: dict) -> None:
@@ -1017,6 +1335,62 @@ class Handler(BaseHTTPRequestHandler):
         if not targets:
             self._json(400, {"ok": False, "error": "没有可下发 Wi-Fi 配置的设备，请先勾选或添加已注册设备"})
             return
+
+        nas_profile = None
+        if len(profiles) == 1 and profiles[0].get("smart_connect"):
+            nas_profile = profiles[0]
+        else:
+            nas_profile = next((p for p in profiles if str(p.get("band")) == "2.4G"), None)
+        nas_wifi_plan = _prepare_nas_wifi_profile(targets, nas_profile) if nas_profile else None
+        if nas_wifi_plan and nas_wifi_plan.get("gateway_ids"):
+            gw_ids = set(nas_wifi_plan["gateway_ids"])
+            targets = sorted(targets, key=lambda d: 0 if str(d.get("id") or "") in gw_ids else 1)
+
+        def run_profile_action(adapter, profile: dict, device: dict | None = None) -> tuple[dict, dict]:
+            unified = bool(profile.get("smart_connect"))
+            band_label = "2.4G / 5G（双频合一）" if unified else str(profile["band"])
+            band_entry: dict[str, object] = {
+                "band": band_label,
+                "ssid": profile["ssid"],
+                "encryption": profile["encryption"],
+            }
+            params: dict[str, object] = {
+                "ssid": profile["ssid"],
+                "encryption": profile["encryption"],
+            }
+            if unified:
+                params["smart_connect"] = True
+            else:
+                params["band"] = profile["band"]
+            if profile["encryption"] != "none":
+                params["key"] = profile["key"]
+            between_waits: list[dict] = []
+            try:
+                if unified and hasattr(adapter, "set_wifi_unified"):
+                    cb = None
+                    if (
+                        device is not None
+                        and nas_wifi_plan
+                        and str(device.get("id", "")) in nas_wifi_plan.get("gateway_ids", [])
+                    ):
+                        def _between_cb(dev=device) -> None:
+                            w = _wait_for_nas_wifi_reconnect(nas_wifi_plan, dev, timeout=30.0)
+                            if w:
+                                between_waits.append(w)
+                        cb = _between_cb
+                    res = _call_set_wifi_unified(adapter, params, cb)
+                elif hasattr(adapter, "set_wifi"):
+                    res = adapter.set_wifi(params)
+                else:
+                    res = adapter.perform("set_wifi", params)
+                band_entry["ok"] = True
+                band_entry["result"] = self._summarize_result(res)
+            except Exception as exc:  # noqa: BLE001
+                band_entry["ok"] = False
+                band_entry["error"] = str(exc)
+            if between_waits:
+                band_entry["nas_wifi_wait"] = between_waits[-1]
+            return band_entry, params
 
         results: list[dict] = []
         success = 0
@@ -1045,28 +1419,25 @@ class Handler(BaseHTTPRequestHandler):
                 continue
 
             band_results: list[dict] = []
-            all_ok = True
             for profile in profiles:
-                band_entry: dict[str, object] = {"band": profile["band"], "ssid": profile["ssid"], "encryption": profile["encryption"]}
-                params = {
-                    "band": profile["band"],
-                    "ssid": profile["ssid"],
-                    "encryption": profile["encryption"],
-                }
-                if profile["encryption"] != "none":
-                    params["key"] = profile["key"]
-                try:
-                    if hasattr(adapter, "set_wifi"):
-                        res = adapter.set_wifi(params)
-                    else:
-                        res = adapter.perform("set_wifi", params)
-                    band_entry["ok"] = True
-                    band_entry["result"] = self._summarize_result(res)
-                except Exception as exc:  # noqa: BLE001
-                    all_ok = False
-                    band_entry["ok"] = False
-                    band_entry["error"] = str(exc)
+                band_entry, _params = run_profile_action(adapter, profile, device)
                 band_results.append(band_entry)
+
+            all_ok = all(bool(b.get("ok")) for b in band_results)
+            if nas_wifi_plan and device_id in nas_wifi_plan.get("gateway_ids", []):
+                wait_info = _wait_for_nas_wifi_reconnect(nas_wifi_plan, device)
+                if wait_info:
+                    entry["nas_wifi_wait"] = wait_info
+                    if not all_ok and wait_info.get("connected"):
+                        # 无线网关切换 SSID 后 NAS 会短暂掉线；重连后对失败频段重试一次。
+                        for idx, profile in enumerate(profiles):
+                            if band_results[idx].get("ok"):
+                                continue
+                            retry_entry, _ = run_profile_action(adapter, profile, device)
+                            retry_entry["retried_after_wifi_reconnect"] = True
+                            band_results[idx] = retry_entry
+                        all_ok = all(bool(b.get("ok")) for b in band_results)
+
             entry["bands"] = band_results
             entry["ok"] = all_ok
             if all_ok:
@@ -1076,19 +1447,38 @@ class Handler(BaseHTTPRequestHandler):
                 entry["error"] = "；".join(f"{b['band']}：{b.get('error')}" for b in band_results if not b.get("ok"))
             results.append(entry)
 
+        nas_wifi_summary = None
+        if nas_wifi_plan:
+            nas_wifi_summary = {
+                k: nas_wifi_plan.get(k)
+                for k in ("updated", "device", "connection", "ssid", "old_ssid", "verified_ssid", "warnings")
+                if nas_wifi_plan.get(k) not in (None, "", [])
+            }
         STORE.append("audit", {
             "device_id": "*",
             "action": "wifi_batch_push",
             "params": {
                 "device_ids": [r["device_id"] for r in results],
-                "profiles": [{"band": p["band"], "ssid": p["ssid"], "encryption": p["encryption"]} for p in profiles],
+                "profiles": [
+                    {
+                        "band": p["band"],
+                        "ssid": p["ssid"],
+                        "encryption": p["encryption"],
+                        **({"smart_connect": True} if p.get("smart_connect") else {}),
+                    }
+                    for p in profiles
+                ],
                 "success": success,
                 "failed": failed,
+                **({"nas_wifi": nas_wifi_summary} if nas_wifi_summary else {}),
             },
             "source": "web",
             "status": "success" if failed == 0 else ("partial" if success else "failed"),
         })
-        self._json(200, {"ok": True, "results": results, "success": success, "failed": failed})
+        payload: dict[str, object] = {"ok": True, "results": results, "success": success, "failed": failed}
+        if nas_wifi_summary:
+            payload["nas_wifi"] = nas_wifi_summary
+        self._json(200, payload)
 
     def _handle_update_plugin_batch(self, body: dict) -> None:
         body = body or {}
@@ -1100,7 +1490,7 @@ class Handler(BaseHTTPRequestHandler):
         resolver_holder: dict[str, RepoPackageResolver | None] = {"resolver": None}
 
         def selector(arch: str, package_manager: str):
-            # 默认优先使用 FPK 内置的 router-packages（1.3.6 四架构 ipk/apk 八包齐全），不依赖 GitHub。
+            # 默认优先使用 FPK 内置的 router-packages（1.3.7 四架构 ipk/apk 八包齐全），不依赖 GitHub。
             try:
                 pkg, version = _package_path(arch, package_manager)
                 return pkg, version, f"使用 NAS 应用内置插件包 {pkg.name}（版本 {version}）"
@@ -1233,6 +1623,179 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "report": meta})
         except Exception as exc:  # noqa: BLE001
             self._json(500, {"ok": False, "error": f"生成每周流量报告失败：{exc}"})
+
+    def _handle_packages_all(self) -> None:
+        devices = [
+            d for d in CONFIG.get("devices", [])
+            if isinstance(d, dict) and d.get("enabled", True)
+        ]
+        if not devices:
+            self._json(404, {"ok": False, "error": "没有可用设备"})
+            return
+
+        def fetch(device: dict) -> dict:
+            did = str(device.get("id") or "")
+            name = str(device.get("name") or did)
+            entry: dict[str, object] = {
+                "device_id": did,
+                "device_name": name,
+                "ok": False,
+                "manager": "",
+                "count": 0,
+                "packages": [],
+            }
+            adapter = ADAPTERS.get(did)
+            if not adapter:
+                try:
+                    adapter = create_adapter(device)
+                    ADAPTERS[did] = adapter
+                except Exception as exc:  # noqa: BLE001
+                    entry["error"] = f"设备适配器不可用：{exc}"
+                    return entry
+            try:
+                result = adapter.list_packages() or {}
+                raw_items = result.get("packages") if isinstance(result, dict) else []
+                snap = MONITOR.latest(did) or {}
+                device_arch = str(
+                    ((snap.get("data") or {}).get("device") or {}).get("arch") or ""
+                ).strip()
+                items: list[dict] = []
+                for pkg in raw_items if isinstance(raw_items, list) else []:
+                    if not isinstance(pkg, dict):
+                        continue
+                    item = dict(pkg)
+                    if not item.get("arch") and device_arch:
+                        item["arch"] = device_arch
+                        item["arch_inferred"] = True
+                    item["device_id"] = did
+                    item["device_name"] = name
+                    items.append(item)
+                entry.update({
+                    "ok": True,
+                    "manager": str(result.get("manager") or result.get("package_manager") or ""),
+                    "count": len(items),
+                    "packages": items,
+                })
+            except Exception as exc:  # noqa: BLE001
+                entry["error"] = str(exc)
+            return entry
+
+        pool = ThreadPoolExecutor(max_workers=min(8, len(devices)))
+        futures = [pool.submit(fetch, d) for d in devices]
+        deadline = time.time() + 12.0
+        results: list[dict] = []
+        try:
+            for fut, device in zip(futures, devices):
+                did = str(device.get("id") or "")
+                name = str(device.get("name") or did)
+                remaining = max(0.05, deadline - time.time())
+                try:
+                    results.append(fut.result(timeout=remaining))
+                except Exception as exc:  # noqa: BLE001
+                    reason = "读取超时" if exc.__class__.__name__ == "TimeoutError" else str(exc)
+                    results.append({
+                        "device_id": did,
+                        "device_name": name,
+                        "ok": False,
+                        "manager": "",
+                        "count": 0,
+                        "packages": [],
+                        "error": reason,
+                    })
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        all_packages: list[dict] = []
+        device_info: list[dict] = []
+        device_errors: list[dict] = []
+        managers: list[str] = []
+        for res in results:
+            pkgs = res.pop("packages", []) or []
+            all_packages.extend(pkgs)
+            info = {
+                "device_id": res.get("device_id"),
+                "device_name": res.get("device_name"),
+                "ok": bool(res.get("ok")),
+                "manager": res.get("manager") or "",
+                "count": res.get("count", len(pkgs)),
+            }
+            if not res.get("ok"):
+                info["error"] = res.get("error") or "读取失败"
+                device_errors.append({
+                    "device_id": res.get("device_id"),
+                    "device_name": res.get("device_name"),
+                    "error": res.get("error") or "读取失败",
+                })
+            elif info["manager"] and info["manager"] not in managers:
+                managers.append(info["manager"])
+            device_info.append(info)
+
+        self._json(200, {
+            "ok": True,
+            "scope": "all",
+            "device_count": len(devices),
+            "manager": " / ".join(managers) if managers else "-",
+            "count": len(all_packages),
+            "packages": all_packages,
+            "devices": device_info,
+            "device_errors": device_errors,
+        })
+
+    def _handle_package_uninstall(self, body: dict) -> None:
+        body = body or {}
+        device_id = str(body.get("device_id") or self._device_id(self._query()) or "").strip()
+        name = str(body.get("name") or "").strip()
+        if not device_id:
+            self._json(400, {"ok": False, "error": "缺少设备 ID"})
+            return
+        if not name:
+            self._json(400, {"ok": False, "error": "缺少应用包名"})
+            return
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,127}$", name):
+            self._json(400, {"ok": False, "error": "应用包名不合法"})
+            return
+        device = next(
+            (d for d in CONFIG.get("devices", []) if str(d.get("id")) == device_id),
+            None,
+        )
+        if not device:
+            self._json(404, {"ok": False, "error": "设备不存在或未启用"})
+            return
+        adapter = ADAPTERS.get(device_id)
+        if not adapter:
+            self._json(404, {"ok": False, "error": "设备不存在或未启用"})
+            return
+        if not hasattr(adapter, "remove_package"):
+            self._json(501, {"ok": False, "code": "unsupported", "error": "当前设备适配器不支持删除应用"})
+            return
+        MONITOR.pause(device_id)
+        try:
+            result = adapter.remove_package(name)
+        except AuthError as exc:
+            self._json(401, {"ok": False, "code": "auth_error", "error": str(exc)})
+            return
+        except AdapterError as exc:
+            self._json(502, {"ok": False, "code": getattr(exc, "code", "remove_failed"), "error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": str(exc)})
+            return
+        finally:
+            MONITOR.resume(device_id)
+        STORE.append("audit", {
+            "device_id": device_id,
+            "action": "remove_package",
+            "params": {"name": name},
+            "source": "web",
+            "status": "success",
+        })
+        self._json(200, {
+            "ok": True,
+            "device_id": device_id,
+            "device_name": device.get("name") or device_id,
+            "name": name,
+            "result": result,
+        })
 
     def _handle_package_install_batch(self, body: dict) -> None:
         body = body or {}
@@ -2137,6 +2700,7 @@ class Handler(BaseHTTPRequestHandler):
         memory_used = memory_available = memory_total = 0.0
         conntrack_count = conntrack_max = 0
         clients_online = clients_total = 0
+        aggregate_clients: list[dict] = []
         wan_ok = wan_total = 0
         ppe_acc: dict[str, dict[str, float]] = {}
 
@@ -2234,6 +2798,15 @@ class Handler(BaseHTTPRequestHandler):
                     conntrack_max += int(ct_max)
                 clients_online += online_clients
                 clients_total += len(clients)
+                for client in clients:
+                    if not isinstance(client, dict):
+                        continue
+                    if client.get("online", True) is False:
+                        continue
+                    row = dict(client)
+                    row["source_device_id"] = device_id
+                    row["source_device_name"] = device.get("name") or device_id
+                    aggregate_clients.append(row)
                 if isinstance(wan.get("internet"), bool):
                     wan_total += 1
                     if wan["internet"]:
@@ -2285,6 +2858,7 @@ class Handler(BaseHTTPRequestHandler):
             "conntrack_usage_pct": ct_pct,
             "clients_online": clients_online,
             "clients_total": clients_total,
+            "clients": aggregate_clients,
             "wan_ok": wan_ok,
             "wan_total": wan_total,
             "ppe": ppe_list,
@@ -2420,7 +2994,80 @@ class Handler(BaseHTTPRequestHandler):
                 backup_info = STORE.write_backup(filename, content)
                 result = {"backup": backup_info}
             else:
-                result = adapter.perform(action, params)
+                nas_wifi_plan = None
+                nas_wifi_device = None
+                wait_info = None
+                smart_set_wifi = False
+                between_waits: list[dict] = []
+                if action == "set_wifi":
+                    band_raw = str(params.get("band") or "").strip()
+                    smart_flag = (
+                        bool(params.get("smart_connect"))
+                        or band_raw.lower() in {"both", "all", "dual", "双频合一"}
+                        or not band_raw
+                    )
+                    smart_set_wifi = smart_flag
+                    if smart_flag or band_raw == "2.4G":
+                        nas_wifi_device = next(
+                            (d for d in CONFIG.get("devices", []) if str(d.get("id", "")) == device_id),
+                            None,
+                        )
+                        if nas_wifi_device is not None:
+                            nas_wifi_plan = _prepare_nas_wifi_profile([nas_wifi_device], params)
+
+                def between_bands_cb() -> None:
+                    w = _wait_for_nas_wifi_reconnect(nas_wifi_plan, nas_wifi_device, timeout=30.0)
+                    if w:
+                        between_waits.append(w)
+
+                def execute_action():
+                    if action == "set_wifi" and smart_set_wifi and hasattr(adapter, "set_wifi_unified"):
+                        cb = None
+                        if (
+                            nas_wifi_plan
+                            and nas_wifi_device is not None
+                            and device_id in nas_wifi_plan.get("gateway_ids", [])
+                        ):
+                            cb = between_bands_cb
+                        return _call_set_wifi_unified(adapter, params, cb)
+                    return adapter.perform(action, params)
+
+                try:
+                    result = execute_action()
+                except Exception:
+                    if (
+                        nas_wifi_plan
+                        and nas_wifi_device is not None
+                        and device_id in nas_wifi_plan.get("gateway_ids", [])
+                    ):
+                        wait_info = _wait_for_nas_wifi_reconnect(nas_wifi_plan, nas_wifi_device, timeout=20.0)
+                        if wait_info and wait_info.get("connected"):
+                            result = execute_action()
+                            if isinstance(result, dict):
+                                result["retried_after_wifi_reconnect"] = True
+                        else:
+                            raise
+                    else:
+                        raise
+                if between_waits:
+                    wait_info = between_waits[-1]
+                if (
+                    nas_wifi_plan
+                    and nas_wifi_device is not None
+                    and device_id in nas_wifi_plan.get("gateway_ids", [])
+                    and wait_info is None
+                ):
+                    wait_info = _wait_for_nas_wifi_reconnect(nas_wifi_plan, nas_wifi_device)
+                if nas_wifi_plan:
+                    nas_summary = {
+                        k: nas_wifi_plan.get(k)
+                        for k in ("updated", "device", "connection", "ssid", "old_ssid", "verified_ssid", "warnings")
+                        if nas_wifi_plan.get(k) not in (None, "", [])
+                    }
+                    if wait_info:
+                        nas_summary["reconnect"] = wait_info
+                    if isinstance(result, dict):
+                        result["nas_wifi"] = nas_summary
 
             resume_delay = 0.0
             if action == "set_wan":

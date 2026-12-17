@@ -60,38 +60,36 @@
         </div>
         <p class="muted">点击路由器名称可切换到该设备的详细数据；在顶部下拉菜单选择“全部设备（总览）”可返回本页。</p>
       </div>
-      <div id="detailOverview">
-        <div class="panel-grid two">
+      <div id="detailOverview" class="overview-columns">
+        <div class="overview-col">
           <div class="panel">
             <div class="panel-head"><h2>WAN / 上联</h2></div>
             <div id="wanInfo" class="kv"></div>
-          </div>
-          <div class="panel">
-            <div class="panel-head"><h2>系统资源</h2></div>
-            <div id="systemInfo" class="kv"></div>
-            <div id="portStatus" class="port-status"></div>
-          </div>
-        </div>
-        <div class="panel-grid two">
-          <div class="panel hidden" id="usbWanPanel">
-            <div class="panel-head">
-              <h2>USB_WAN</h2>
-              <span id="usbWanBadge" class="badge"></span>
+            <div id="usbWanPanel" class="wan-subsection hidden">
+              <div class="panel-head sub-head">
+                <h2>USB_WAN</h2>
+                <span id="usbWanBadge" class="badge"></span>
+              </div>
+              <div id="usbWanInfo" class="kv"></div>
             </div>
-            <div id="usbWanInfo" class="kv"></div>
           </div>
           <div class="panel hidden" id="featuresPanel">
             <div class="panel-head"><h2>转发与网络特性</h2></div>
             <div id="featuresInfo" class="kv"></div>
           </div>
-        </div>
-        <div class="panel-grid two">
           <div class="panel">
             <div class="panel-head">
               <h2>HNAT / PPE 使用率</h2>
               <span id="hnatBadge" class="badge"></span>
             </div>
             <div id="ppeView"></div>
+          </div>
+        </div>
+        <div class="overview-col">
+          <div class="panel">
+            <div class="panel-head"><h2>系统资源</h2></div>
+            <div id="systemInfo" class="kv"></div>
+            <div id="portStatus" class="port-status"></div>
           </div>
           <div class="panel">
             <div class="panel-head"><h2>设备信息</h2></div>
@@ -128,12 +126,16 @@
         <div class="panel-head"><h2>无线网络</h2></div>
         <div id="wifiView" class="wifi-grid"></div>
       </div>
-      <div class="panel-grid two">
+      <div class="panel-grid two" id="wifiSinglePanel">
         <div class="panel">
           <div class="panel-head"><h2>修改 Wi-Fi（写入路由器配置）</h2></div>
           <form id="wifiForm" class="form-stack">
             <div class="form-row">
-              <label>频段
+              <label class="check-item inline-check"><input type="checkbox" id="wifiSmartConnect"><span>双频合一（梅林：Smart Connect）</span></label>
+            </div>
+            <p id="wifiSmartHint" class="muted hidden">已启用双频合一：2.4G / 5G 将使用同一套 SSID、加密方式和密码；梅林固件同时开启 Smart Connect，信道保持自动。</p>
+            <div class="form-row">
+              <label id="wifiBandField">频段
                 <select name="band" id="wifiBand"><option value="2.4G">2.4G</option><option value="5G">5G</option></select>
               </label>
               <label>状态
@@ -145,7 +147,7 @@
               </label>
             </div>
             <div class="form-row wifi-pair-row">
-              <label>信道
+              <label id="wifiChannelField">信道
                 <select name="channel" id="wifiChannel"></select>
               </label>
               <label>加密方式
@@ -190,6 +192,28 @@
         <div class="panel-head"><h2>批量下发 Wi-Fi（2.4G / 5G，AC 集中配置）</h2></div>
         <div class="form-stack">
           <div class="form-row">
+            <label class="check-item inline-check"><input type="checkbox" id="wifiBatchSmartConnect"><span>双频合一（2.4G / 5G 使用相同 SSID / 加密 / 密码；梅林启用 Smart Connect）</span></label>
+          </div>
+          <p id="wifiBatchSmartHint" class="muted hidden">已启用双频合一：下面只需填写一套统一配置，下发时对所有勾选设备同时写入 2.4G 与 5G；梅林设备额外写入 smart_connect_x=1。</p>
+          <div class="form-row hidden" id="wifiBatchUnifiedRow">
+            <label>统一 Wi-Fi 名称
+              <input id="wifiBatchUnifiedSsid" maxlength="32" placeholder="例如 MyHome">
+            </label>
+            <label>统一密码
+              <input id="wifiBatchUnifiedKey" type="password" maxlength="63" autocomplete="new-password" placeholder="8-63 位，开放网络留空">
+            </label>
+            <label>统一加密方式
+              <select id="wifiBatchUnifiedEnc">
+                <option value="psk2">WPA2-PSK</option>
+                <option value="sae-mixed">WPA2/WPA3 混合</option>
+                <option value="sae">WPA3-SAE</option>
+                <option value="psk-mixed">WPA/WPA2 混合</option>
+                <option value="psk">WPA-PSK</option>
+                <option value="none">无加密（开放）</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row wifi-batch-band-row" id="wifiBatchBandRows">
             <label class="check-item inline-check"><input type="checkbox" id="wifiBatch24Enable" checked><span>下发 2.4G</span></label>
             <label>2.4G Wi-Fi 名称
               <input id="wifiBatch24Ssid" maxlength="32" placeholder="例如 MyHome-2.4G">
@@ -208,7 +232,7 @@
               </select>
             </label>
           </div>
-          <div class="form-row">
+          <div class="form-row wifi-batch-band-row">
             <label class="check-item inline-check"><input type="checkbox" id="wifiBatch5Enable" checked><span>下发 5G</span></label>
             <label>5G Wi-Fi 名称
               <input id="wifiBatch5Ssid" maxlength="32" placeholder="例如 MyHome-5G">
@@ -240,6 +264,7 @@
         <pre id="wifiBatchResult" class="code-block">尚未下发。</pre>
         <p class="muted">
           管理端充当部分 AC 职能：按勾选设备批量写入 2.4G/5G SSID、密码与加密方式，插件写入 UCI wireless 并执行 wifi reload。
+          勾选“双频合一”后统一写入 2.4G/5G 相同配置；梅林固件会同时写入 smart_connect_x 并启用 Smart Connect。
           设备需已注册并已一键下发 API Token；无 5G 射频的路由器会单独报告 5G 失败，不影响其 2.4G 下发。
         </p>
       </div>
@@ -362,7 +387,7 @@
           <table>
             <thead>
               <tr>
-                <th>名称 / 厂商</th><th>IP</th><th>MAC</th><th>接入方式</th>
+                <th>名称 / 厂商</th><th>IP</th><th class="all-clients-col">来源路由器</th><th>MAC</th><th>接入方式</th>
                 <th>信号</th><th>速率</th><th>累计流量</th><th>状态</th><th>操作</th>
               </tr>
             </thead>
@@ -389,16 +414,17 @@
       <div class="panel">
         <div class="panel-head">
           <h2>路由器已安装应用</h2>
-          <div class="form-row compact-row">
-            <input id="packageSearch" placeholder="搜索包名/版本" aria-label="搜索应用">
+          <div class="form-row compact-row package-toolbar">
+            <select id="packageArchFilter" aria-label="按架构筛选"><option value="">全部架构</option></select>
+            <input id="packageSearch" placeholder="搜索包名/版本/设备" aria-label="搜索应用">
             <button id="refreshPackagesBtn" class="btn" type="button">刷新列表</button>
           </div>
         </div>
         <div id="packageSummary" class="muted package-summary"></div>
         <div class="table-wrap">
           <table class="package-table">
-            <thead><tr><th>包名</th><th>版本</th><th>架构</th><th>描述</th></tr></thead>
-            <tbody id="packagesBody"><tr><td colspan="4" class="empty">请选择一台具体路由器查看应用列表</td></tr></tbody>
+            <thead><tr><th>设备</th><th>包名</th><th>版本</th><th>架构</th><th>描述</th><th>操作</th></tr></thead>
+            <tbody id="packagesBody"><tr><td colspan="6" class="empty">请选择一台具体路由器查看应用列表</td></tr></tbody>
           </table>
         </div>
       </div>

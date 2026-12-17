@@ -6,8 +6,9 @@ import threading
 import time
 from typing import Any
 
-from .adapters import AdapterError
-from .config import update_device_record
+from .adapters import AdapterError, AuthError
+from .config import normalize_base_url, update_device_record
+from .rediscover import discover_moved_device
 from .storage import Store, now_iso
 
 EVENT_COOLDOWN_SEC = 1800
@@ -39,6 +40,8 @@ class Monitor:
         self._paused: dict[str, int] = {}
         self._traffic_synced: set[str] = set()
         self._had_poll_error: set[str] = set()
+        self._rediscover_after: dict[str, float] = {}
+        self._rediscover_interval = max(15, int(config.get("rediscover_interval_sec", 60)))
 
         for device_id in adapters:
             cached = store.load_state(f"latest-{device_id}")
@@ -97,8 +100,15 @@ class Monitor:
         try:
             data = adapter.collect()
         except Exception as exc:
-            self._record_poll_error(device_id, exc)
-            raise
+            if self._maybe_rediscover(device_id, adapter, exc):
+                try:
+                    data = adapter.collect()
+                except Exception as exc2:
+                    self._record_poll_error(device_id, exc2)
+                    raise
+            else:
+                self._record_poll_error(device_id, exc)
+                raise
 
         if isinstance(data, dict):
             self._sync_device_name(device_id, data)
@@ -332,6 +342,73 @@ class Monitor:
                 cooldown_key=f"error:{exc.__class__.__name__}",
                 cooldown_sec=EVENT_COOLDOWN_SEC,
             )
+
+    def _maybe_rediscover(self, device_id: str, adapter: Any, exc: Exception) -> bool:
+        """设备因 DHCP 换 IP 失联时，在同网段按 Token + LAN MAC 自动找回。"""
+        if isinstance(exc, AuthError):
+            return False
+        if getattr(adapter, "adapter_type", "") != "openwrt":
+            return False
+        token = str(getattr(adapter, "token", "") or "")
+        if not token:
+            return False
+        now = time.monotonic()
+        if now < self._rediscover_after.get(device_id, 0.0):
+            return False
+        self._rediscover_after[device_id] = now + self._rediscover_interval
+        target = next(
+            (d for d in self.config.get("devices", []) if str(d.get("id", "")) == device_id),
+            None,
+        )
+        if target is None:
+            return False
+        identity = self._normalize_mac(target.get("lan_mac") or target.get("bridge_id"))
+        if not identity:
+            return False
+        old_base = str(getattr(adapter, "base_url", "") or "")
+        base_urls = [str(d.get("base_url") or "") for d in self.config.get("devices", [])]
+        new_ip = discover_moved_device(base_urls, token, identity)
+        if not new_ip:
+            return False
+        try:
+            new_base = normalize_base_url(new_ip)
+        except ValueError:
+            return False
+        if new_base.rstrip("/") == old_base.rstrip("/"):
+            return False
+        try:
+            update_device_record(device_id, {"base_url": new_base, "gateway_ip": new_ip})
+        except Exception as exc2:  # noqa: BLE001
+            logger.warning("自动更新设备地址失败 %s: %s", device_id, exc2)
+            return False
+        target["base_url"] = new_base
+        target["gateway_ip"] = new_ip
+        adapter.base_url = new_base
+        adapter.config["base_url"] = new_base
+        self._rediscover_after.pop(device_id, None)
+        logger.info("设备地址已自动找回：%s %s -> %s (%s)", device_id, old_base, new_base, identity)
+        self._emit(
+            device_id,
+            "address_changed",
+            "info",
+            f"设备地址变更：{old_base} -> {new_base}，已自动更新管理地址",
+            cooldown_key="address_changed",
+        )
+        try:
+            self.store.append("audit", {
+                "device_id": device_id,
+                "action": "auto_rediscover",
+                "params": {
+                    "old_base_url": old_base,
+                    "new_base_url": new_base,
+                    "lan_mac": identity,
+                },
+                "source": "monitor",
+                "status": "success",
+            })
+        except Exception:  # noqa: BLE001
+            pass
+        return True
 
     def _detect_events(self, device_id: str, data: dict[str, Any]) -> None:
         baseline_key = f"{device_id}:clients"

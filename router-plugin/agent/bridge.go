@@ -79,7 +79,7 @@ func bridgePort(cfg *Config) int {
 
 // bridgeLANInfo 返回 br-lan（或后备 LAN 网卡）的 IPv4、网段与 MAC。
 func bridgeLANInfo() (string, *net.IPNet, string) {
-	names := []string{"br-lan", "lan"}
+	names := []string{"br-lan", "br0", "lan"}
 	for _, name := range names {
 		ifc, err := net.InterfaceByName(name)
 		if err != nil {
@@ -143,6 +143,9 @@ func interfaceIPv4(ifc *net.Interface) (net.IP, *net.IPNet) {
 }
 
 func collectBridgeNode(cfg *Config, baseURL string) BridgeNode {
+	if isMerlinPlatform() {
+		return collectMerlinBridgeNode(cfg, baseURL)
+	}
 	release := parseOpenwrtRelease(readFileString("/etc/openwrt_release"))
 	var board boardResponse
 	if out, _, err := runCommand(1500*time.Millisecond, "ubus", "call", "system", "board"); err == nil && out != "" {
@@ -251,7 +254,7 @@ func scanBridgePeers(cfg *Config, self BridgeNode, lanIP string, ipnet *net.IPNe
 			continue
 		}
 		dev := strings.ToLower(entry.Device)
-		if dev != "" && !strings.HasPrefix(dev, "br-") && !strings.HasPrefix(dev, "lan") {
+		if dev != "" && !strings.HasPrefix(dev, "br") && !strings.HasPrefix(dev, "lan") {
 			continue
 		}
 		extra = append(extra, entry.IP)

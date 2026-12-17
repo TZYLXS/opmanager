@@ -88,7 +88,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/register":
 		s.handleRegister(w, r)
 		return
-	case "/api/v1/status", "/api/v1/backup", "/api/v1/action", "/api/v1/version", "/api/v1/traffic", "/api/v1/packages", "/api/v1/packages/install", "/api/v1/network", "/api/v1/bridge/identity", "/api/v1/bridge/peers":
+	case "/api/v1/status", "/api/v1/backup", "/api/v1/action", "/api/v1/version", "/api/v1/traffic", "/api/v1/packages", "/api/v1/packages/install", "/api/v1/packages/remove", "/api/v1/network", "/api/v1/bridge/identity", "/api/v1/bridge/peers":
 		// 以下均需鉴权
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "not_found", "error": "not found"})
@@ -119,6 +119,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.handlePackages(w, r)
 	case "/api/v1/packages/install":
 		s.handlePackageInstall(w, r)
+	case "/api/v1/packages/remove":
+		s.handlePackageRemove(w, r)
 	case "/api/v1/network":
 		s.handleNetwork(w, r)
 	case "/api/v1/bridge/identity":
@@ -195,15 +197,22 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, errOut, err := runCommand(4*time.Second, "uci", "set", "openwrt_manager.main.token="+tok); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "uci_set_failed", "error": "写入 Token 失败: " + err.Error() + " " + errOut})
-		return
+	if isMerlinPlatform() {
+		if err := persistMerlinToken(s.cfg.Path, tok); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "token_write_failed", "error": "写入 Token 失败: " + err.Error()})
+			return
+		}
+	} else {
+		if _, errOut, err := runCommand(4*time.Second, "uci", "set", "openwrt_manager.main.token="+tok); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "uci_set_failed", "error": "写入 Token 失败: " + err.Error() + " " + errOut})
+			return
+		}
+		if _, errOut, err := runCommand(4*time.Second, "uci", "commit", "openwrt_manager"); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "uci_commit_failed", "error": "提交配置失败: " + err.Error() + " " + errOut})
+			return
+		}
+		_, _, _ = runCommand(2*time.Second, "chmod", "600", "/etc/config/openwrt_manager")
 	}
-	if _, errOut, err := runCommand(4*time.Second, "uci", "commit", "openwrt_manager"); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "uci_commit_failed", "error": "提交配置失败: " + err.Error() + " " + errOut})
-		return
-	}
-	_, _, _ = runCommand(2*time.Second, "chmod", "600", "/etc/config/openwrt_manager")
 	s.cfg.Token = tok
 	logf("INFO", "API token registered from %s (rotate=%v)", r.RemoteAddr, current != "")
 	writeJSON(w, http.StatusOK, map[string]any{

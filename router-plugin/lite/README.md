@@ -12,6 +12,7 @@
 - `/api/v1/status`：设备信息、CPU/内存/存储/conntrack、WAN、USB_WAN、网口速率与流量、
   转发特性（Flow offloading / Fullcone / TCP 拥塞控制 / fastpath）、Wi-Fi 与无线终端、有线终端。
 - `/api/v1/network`、`/api/v1/traffic`、`/api/v1/packages`、`/api/v1/bridge/identity`、`/api/v1/bridge/peers`。
+- `/api/v1/packages/remove`：按包名卸载应用（opkg remove / apk del，需 `allow_write=1`）。
 - 应用列表：`/api/v1/packages` 直接读取 `/usr/lib/opkg/status` 或 `/lib/apk/db/installed`（无匹配文件时回退
   `opkg list-installed` / `apk list --installed`），返回 `{ok,manager,count,packages:[{name,version,arch,description}]}`。
 - 流量统计：从 `/proc/net/nf_conntrack` 增量统计每个终端的上下行字节，写入 `/tmp/opm-lite/traffic.json`
@@ -39,7 +40,7 @@
 python deploy_k2p.py
 
 # 或安装纯 Lua 通用架构 ipk（任选其一）
-opkg install openwrt-manager-lite_1.3.8_all.ipk
+opkg install openwrt-manager-lite_1.3.9_all.ipk
 ```
 
 部署脚本会：
@@ -81,7 +82,7 @@ config openwrt_manager 'main'
 
 ```sh
 python build_ipk.py
-# 输出 ../dist/openwrt-manager-lite_1.3.8_all.ipk
+# 输出 ../dist/openwrt-manager-lite_1.3.9_all.ipk
 ```
 
 ## 说明

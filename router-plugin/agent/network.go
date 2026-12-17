@@ -197,6 +197,9 @@ func protoFromWANMode(mode string) string {
 }
 
 func readNetworkConfig() (*NetworkConfigInfo, error) {
+	if isMerlinPlatform() {
+		return readMerlinNetworkConfig(), nil
+	}
 	netCfg, err := loadUCIShow("network")
 	if err != nil {
 		return nil, err

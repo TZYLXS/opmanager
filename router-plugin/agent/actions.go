@@ -31,6 +31,16 @@ func executeAction(cfg *Config, req ActionRequest) (map[string]any, error) {
 	if !cfg.AllowWrite {
 		return nil, httpErr(403, "write_disabled", "插件配置已关闭写操作（allow_write=0）")
 	}
+	if isMerlinPlatform() {
+		switch req.Action {
+		case "set_wifi":
+			return actionSetWifiMerlin(req)
+		case "set_wan", "set_lan":
+			return nil, httpErr(400, "unsupported_action", "ASUSWRT-Merlin 暂未开放 WAN/LAN 设置写入")
+		case "bind_client", "unbind_client":
+			return nil, httpErr(400, "unsupported_action", "ASUSWRT-Merlin 暂未开放 DHCP 静态绑定写入")
+		}
+	}
 	switch req.Action {
 	case "reboot":
 		return actionReboot(req)
@@ -69,11 +79,27 @@ func actionReboot(req ActionRequest) (map[string]any, error) {
 
 func doWifiReload() (int64, string, error) {
 	bin := lookPath("wifi")
+	args := []string{"reload"}
+	if isMerlinPlatform() {
+		args = nil
+		if svc := lookPath("service"); svc != "" {
+			bin = svc
+			args = []string{"restart_wireless"}
+		} else if rc := firstNonEmpty(lookPath("rc"), "/sbin/rc"); rc != "" {
+			bin = rc
+			args = []string{"restart_wireless"}
+		} else {
+			bin = firstNonEmpty(lookPath("restart_wireless"), "/sbin/restart_wireless")
+		}
+	}
 	if bin == "" {
+		if isMerlinPlatform() {
+			return 0, "", fmt.Errorf("未找到 restart_wireless 命令")
+		}
 		return 0, "", fmt.Errorf("未找到 wifi 命令")
 	}
 	start := time.Now()
-	out, errOut, err := runCommand(25*time.Second, bin, "reload")
+	out, errOut, err := runCommand(25*time.Second, bin, args...)
 	took := time.Since(start).Milliseconds()
 	if err != nil {
 		msg := firstNonEmpty(errOut, out)

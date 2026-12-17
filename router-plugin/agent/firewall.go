@@ -180,6 +180,9 @@ func applyFirewallRules(cfg *Config) error {
 	if cfg == nil {
 		return nil
 	}
+	if isMerlinPlatform() {
+		return applyMerlinFirewallRules(cfg)
+	}
 	if lookPath("uci") == "" {
 		return fmt.Errorf("未找到 uci 命令")
 	}

@@ -2,7 +2,7 @@
 -- opmanager-lite: small Lua CGI agent compatible with OpenWrt/QWRT manager.
 -- Targets routers with tiny overlay; uses existing uhttpd + Lua 5.1 + ubus + iwinfo.
 
-local VERSION = "1.3.8-lite"
+local VERSION = "1.3.9-lite"
 local SERVICE = "openwrt-manager-agent"
 local CFG_PATH = "/etc/config/openwrt_manager"
 local STATE_DIR = "/tmp/opm-lite"
@@ -2025,6 +2025,49 @@ local function collect_packages()
     return { ok = true, manager = manager, count = #items, packages = arr(items) }, nil
 end
 
+local function remove_package(raw_name)
+    local name = trim(tostring(raw_name or ""))
+    if name == "" then
+        return nil, "missing_name", "缺少应用包名"
+    end
+    if not name:match("^[%w][%w%+%._%-]*$") or #name > 128 then
+        return nil, "invalid_name", "应用包名不合法（仅允许字母、数字、+._-）"
+    end
+    local manager, bin = "", ""
+    if file_exists("/usr/bin/opkg") then
+        manager, bin = "opkg", "/usr/bin/opkg"
+    elseif file_exists("/bin/opkg") then
+        manager, bin = "opkg", "/bin/opkg"
+    elseif file_exists("/sbin/apk") then
+        manager, bin = "apk", "/sbin/apk"
+    elseif file_exists("/usr/bin/apk") then
+        manager, bin = "apk", "/usr/bin/apk"
+    end
+    if manager == "" then
+        return nil, "no_package_manager", "未在路由器上找到 opkg 或 apk 包管理器"
+    end
+    local cmd = (manager == "opkg" and (bin .. " remove " .. sh_quote(name)) or (bin .. " del " .. sh_quote(name)))
+    local t0 = os.time()
+    local p = io.popen(cmd .. " 2>&1")
+    if not p then
+        return nil, "remove_failed", "无法执行卸载命令"
+    end
+    local out = p:read("*a") or ""
+    local ok = p:close()
+    local took = (os.time() - t0) * 1000
+    if not (ok == true or ok == 0) then
+        return nil, "remove_failed", "卸载应用失败: " .. trim(out):sub(1, 500)
+    end
+    return {
+        ok = true,
+        removed = true,
+        package = name,
+        manager = manager,
+        output = trim(out):sub(1, 4000),
+        took_ms = took,
+    }, nil, nil
+end
+
 local function collect_snapshot()
     local cfg = load_cfg()
     local ifaces = get_iface_dump()
@@ -2695,7 +2738,7 @@ local function dispatch()
     local known = {
         ["/api/v1/status"] = true, ["/api/v1/backup"] = true, ["/api/v1/action"] = true,
         ["/api/v1/version"] = true, ["/api/v1/traffic"] = true, ["/api/v1/packages"] = true,
-        ["/api/v1/packages/install"] = true, ["/api/v1/network"] = true,
+        ["/api/v1/packages/install"] = true, ["/api/v1/packages/remove"] = true, ["/api/v1/network"] = true,
         ["/api/v1/bridge/identity"] = true, ["/api/v1/bridge/peers"] = true,
     }
     if not known[path] then
@@ -2720,6 +2763,27 @@ local function dispatch()
         if not result then
             respond(500, "Internal Server Error", { ok = false, code = "list_packages_failed", error = err or "读取软件包列表失败" })
         else
+            respond(200, "OK", result)
+        end
+    elseif path == "/api/v1/packages/remove" then
+        if method ~= "POST" then respond(405, "Method Not Allowed", { ok = false, code = "method_not_allowed", error = "只支持 POST" }); return end
+        if not cfg.allow_write then
+            respond(403, "Forbidden", { ok = false, code = "write_disabled", error = "插件配置已关闭写操作（allow_write=0）" })
+            return
+        end
+        local body = read_body()
+        if not body then respond(413, "Payload Too Large", { ok = false, code = "payload_too_large", error = "请求体过大" }); return end
+        local okp, req = pcall(jsonc.parse, body or "")
+        if not okp or type(req) ~= "table" then
+            respond(400, "Bad Request", { ok = false, code = "bad_request", error = "请求体不是合法 JSON" })
+            return
+        end
+        local result, errcode, errmsg = remove_package(req.name)
+        if not result then
+            local status = (errcode == "missing_name" or errcode == "invalid_name" or errcode == "no_package_manager") and 400 or 500
+            respond(status, status == 400 and "Bad Request" or "Internal Server Error", { ok = false, code = errcode or "remove_failed", error = errmsg or "卸载应用失败" })
+        else
+            log_line("INFO remove package " .. tostring(result.package) .. " ok (" .. tostring(result.took_ms) .. "ms) manager=" .. tostring(result.manager))
             respond(200, "OK", result)
         end
     elseif path == "/api/v1/network" then

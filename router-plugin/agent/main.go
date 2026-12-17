@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const Version = "1.3.6"
+const Version = "1.3.7"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -32,6 +32,8 @@ func main() {
 		cmdLogs(os.Args[2:])
 	case "version":
 		fmt.Println(Version)
+	case "firewall":
+		cmdFirewall(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -39,7 +41,23 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "openwrt-manager-agent %s\n用法:\n  openwrt-manager-agent run [-c /etc/config/openwrt_manager]\n  openwrt-manager-agent status [-c /etc/config/openwrt_manager]\n  openwrt-manager-agent logs [-n 100] [-json] [-c ...]\n  openwrt-manager-agent version\n", Version)
+	fmt.Fprintf(os.Stderr, "openwrt-manager-agent %s\n用法:\n  openwrt-manager-agent run [-c /etc/config/openwrt_manager]\n  openwrt-manager-agent status [-c /etc/config/openwrt_manager]\n  openwrt-manager-agent logs [-n 100] [-json] [-c ...]\n  openwrt-manager-agent firewall [-c /etc/config/openwrt_manager]\n  openwrt-manager-agent version\n", Version)
+}
+
+func cmdFirewall(args []string) {
+	fs := flag.NewFlagSet("firewall", flag.ExitOnError)
+	cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
+	_ = fs.Parse(args)
+	cfg, err := LoadConfig(*cfgPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
+		os.Exit(1)
+	}
+	if err := applyFirewallRules(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "应用防火墙规则失败: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("firewall rules applied")
 }
 
 func cmdRun(args []string) {
