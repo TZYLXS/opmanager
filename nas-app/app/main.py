@@ -280,6 +280,9 @@ STATIC_FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/store.css": ("store.css", "text/css; charset=utf-8"),
+    "/store.js": ("store.js", "application/javascript; charset=utf-8"),
+    "/store-packages.js": ("store-packages.js", "application/javascript; charset=utf-8"),
     "/icon.png": ("icon.png", "image/png"),
     "/qrcode.js": ("qrcode.js", "application/javascript; charset=utf-8"),
 }
@@ -701,6 +704,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in STATIC_FILES:
             filename, mime = STATIC_FILES[path]
             self._serve_static(filename, mime)
+            return
+
+        if re.fullmatch(r"/store-assets/[A-Za-z0-9_.-]+\.png", path):
+            self._serve_static(path.lstrip("/"), "image/png")
             return
 
         if path.startswith("/reports/"):

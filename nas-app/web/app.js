@@ -1545,6 +1545,7 @@ async function connectDevice() {
 
 function switchTab(tab) {
   state.tab = tab;
+  document.body.classList.toggle("store-tab", tab === "apps");
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.dataset.view === tab));
   if (tab === "events") loadEvents().catch((e) => showAlert(e.message));
@@ -2408,10 +2409,14 @@ async function removePackage(deviceId, name, deviceName, btn) {
 async function loadPackages() {
   const tbody = $("packagesBody");
   const summary = $("packageSummary");
-  if (!tbody) return;
+  const useStore = !!(window.OpmStore && typeof window.OpmStore.setLivePackages === "function");
+  if (!tbody && !useStore) return;
   const allScope = isAllMode() || !state.deviceId || state.deviceId === "__all__";
-  tbody.innerHTML = `<tr><td colspan="6" class="empty">${allScope ? "正在读取全部设备的应用列表..." : "正在读取路由器应用列表..."}</td></tr>`;
+  if (tbody) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">${allScope ? "正在读取全部设备的应用列表..." : "正在读取路由器应用列表..."}</td></tr>`;
+  }
   if (summary) summary.textContent = "加载中...";
+  if (useStore && typeof window.OpmStore.setLoading === "function") window.OpmStore.setLoading(true);
   try {
     const payload = await api(allScope
       ? "/api/packages?scope=all"
@@ -2420,14 +2425,22 @@ async function loadPackages() {
     state.packageManager = payload.manager || "";
     state.packageDevices = Array.isArray(payload.devices) ? payload.devices : [];
     state.packageErrors = Array.isArray(payload.device_errors) ? payload.device_errors : [];
-    renderPackages();
+    if (useStore) {
+      window.OpmStore.setLivePackages(payload);
+    } else {
+      renderPackages();
+    }
   } catch (err) {
     state.packages = [];
     state.packageManager = "";
     state.packageDevices = [];
     state.packageErrors = [];
-    tbody.innerHTML = `<tr><td colspan="6" class="empty signal-bad">读取应用列表失败：${escapeHtml(err.message)}</td></tr>`;
-    if (summary) summary.textContent = "读取失败";
+    if (useStore) {
+      window.OpmStore.setLiveError(err.message);
+    } else {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="empty signal-bad">读取应用列表失败：${escapeHtml(err.message)}</td></tr>`;
+      if (summary) summary.textContent = "读取失败";
+    }
   }
 }
 
@@ -2674,8 +2687,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("generateReportBtn").addEventListener("click", generateWeeklyReport);
   $("refreshReportsBtn").addEventListener("click", () => loadReports().catch((e) => showAlert(e.message)));
 
-  $("refreshPackagesBtn").addEventListener("click", () => loadPackages().catch((e) => showAlert(e.message)));
-  $("packageSearch").addEventListener("input", renderPackages);
+  $("refreshPackagesBtn")?.addEventListener("click", () => loadPackages().catch((e) => showAlert(e.message)));
+  $("packageSearch")?.addEventListener("input", renderPackages);
   $("packageArchFilter")?.addEventListener("change", () => {
     state.packageArch = $("packageArchFilter").value;
     renderPackages();

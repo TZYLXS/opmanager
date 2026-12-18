@@ -6,6 +6,7 @@
   <title>QWRT管理器</title>
   <link rel="icon" type="image/png" href="/icon.png">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/store.css">
 </head>
 <body class="auth-locked">
   <div id="authOverlay" class="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
@@ -441,40 +442,190 @@
     </section>
 
     <section class="view" data-view="apps">
-      <div class="panel">
-        <div class="panel-head">
-          <h2>路由器已安装应用</h2>
-          <div class="form-row compact-row package-toolbar">
-            <select id="packageArchFilter" aria-label="按架构筛选"><option value="">全部架构</option></select>
-            <input id="packageSearch" placeholder="搜索包名/版本/设备" aria-label="搜索应用">
-            <button id="refreshPackagesBtn" class="btn" type="button">刷新列表</button>
+      <div class="store-view" id="opStore">
+        <div class="store-shell">
+          <aside class="store-side" aria-label="应用商店导航">
+            <div class="side-brand">
+              <div class="side-brand-mark"><img src="/icon.png" alt="应用商店"></div>
+              <div class="side-brand-text">
+                <strong>应用商店</strong>
+                <span>三源合并 · 13,142 包</span>
+              </div>
+            </div>
+
+            <span class="side-label">发现</span>
+            <div class="side-nav">
+              <button class="side-item active" type="button" data-store-nav="home">
+                <span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10.5 9-7 9 7"/><path d="M5.5 9.5V20h13V9.5"/></svg></span>
+                <span class="label">商店首页</span>
+              </button>
+              <button class="side-item" type="button" data-store-nav="all">
+                <span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg></span>
+                <span class="label">全部应用</span><span class="count">13,157</span>
+              </button>
+              <button class="side-item" type="button" data-store-nav="installed">
+                <span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.2 4.2L19 6.5"/></svg></span>
+                <span class="label">已安装</span><span class="count">0</span>
+              </button>
+              <button class="side-item" type="button" data-store-nav="update">
+                <span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></span>
+                <span class="label">可更新</span><span class="count">0</span>
+              </button>
+            </div>
+
+            <div class="side-divider"></div>
+            <span class="side-label">应用分类</span>
+            <div class="side-nav">
+              <button class="side-item" type="button" data-store-cat="系统管理"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.5 5 6.5v5.3c0 4.2 2.9 7.7 7 8.7 4.1-1 7-4.5 7-8.7V6.5l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg></span><span class="label">系统管理</span><span class="count">6,683</span></button>
+              <button class="side-item" type="button" data-store-cat="系统工具"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.6-2.6 2.2-2Z"/></svg></span><span class="label">系统工具</span><span class="count">1,857</span></button>
+              <button class="side-item" type="button" data-store-cat="网络增强"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 9.5a12 12 0 0 1 16 0"/><path d="M7 13a8 8 0 0 1 10 0"/><path d="M10 16.5a3.5 3.5 0 0 1 4 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/></svg></span><span class="label">网络增强</span><span class="count">1,647</span></button>
+              <button class="side-item" type="button" data-store-cat="基础库"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3.5 4 7.5v9l8 4 8-4v-9l-8-4Z"/><path d="M4 7.5l8 4 8-4M12 11.5v9"/></svg></span><span class="label">基础库</span><span class="count">1,106</span></button>
+              <button class="side-item" type="button" data-store-cat="远程控制"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="13" rx="2"/><path d="M8 20.5h8M12 17.5v3"/></svg></span><span class="label">远程控制</span><span class="count">1,567</span></button>
+              <button class="side-item" type="button" data-store-cat="基础组件"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg></span><span class="label">基础组件</span><span class="count">227</span></button>
+              <button class="side-item" type="button" data-store-cat="多媒体"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="m10 9 5 3-5 3V9Z" fill="currentColor" stroke="none"/></svg></span><span class="label">多媒体</span><span class="count">60</span></button>
+              <button class="side-item" type="button" data-store-cat="界面主题"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3.5a8.5 8.5 0 1 0 0 17h1.2a1.8 1.8 0 0 0 1.3-3.1 1.6 1.6 0 0 1 1.1-2.8h1.9a2.5 2.5 0 0 0 2.5-2.5A8.5 8.5 0 0 0 12 3.5Z"/><circle cx="7.8" cy="11" r="1" fill="currentColor" stroke="none"/><circle cx="10.2" cy="7.8" r="1" fill="currentColor" stroke="none"/><circle cx="14.2" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg></span><span class="label">界面主题</span><span class="count">7</span></button>
+              <button class="side-item" type="button" data-store-cat="安全隐私"><span class="ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/></svg></span><span class="label">安全隐私</span><span class="count">3</span></button>
+            </div>
+
+            <div class="repo-card">
+              <div class="repo-card-title">
+                <span>数据与设备</span>
+                <span class="online"><span class="dot"></span><span>三源合并</span></span>
+              </div>
+              <div class="repo-meta">
+                <span>软件源：<b>archive / tuna / pku</b></span>
+                <span>版本范围：19.07.0 — 25.12.6</span>
+                <span>目录规模：13,142 包 + 15 精选</span>
+              </div>
+              <div class="store-live-note" id="storeLiveNote">打开本页后自动读取设备应用</div>
+            </div>
+          </aside>
+
+          <div class="store-main">
+            <div class="store-toolbar">
+              <label class="search-box">
+                <span class="ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.2 4.2"/></svg></span>
+                <input id="storeSearch" type="search" placeholder="搜索应用、软件包、功能或设备…" autocomplete="off">
+                <kbd>Ctrl K</kbd>
+              </label>
+              <div class="toolbar-right">
+                <span class="toolbar-note"><span id="storeResultCount">13,157</span><span>个应用</span></span>
+                <button class="btn" type="button" id="storeUploadBtn">上传安装包</button>
+                <button class="btn" type="button" id="storeRefreshBtn">刷新设备应用</button>
+              </div>
+            </div>
+
+            <section class="hero" aria-label="精选应用">
+              <div class="hero-copy">
+                <span class="hero-kicker"><span class="spark"></span><span>商店精选 · 已适配 360T7 / R7000 / ZBT</span></span>
+                <h2>QWRT管理器</h2>
+                <p>统一管理 OpenWRT / QWRT 与 Koolshare 梅林路由器：实时状态、Wi-Fi 下发、终端流量、远程操作与应用安装，一个入口全部完成。</p>
+                <div class="hero-meta">
+                  <span class="meta-pill">v1.8</span>
+                  <span class="meta-pill ok" id="storeHeroInstalled">实时读取设备应用</span>
+                  <span class="meta-pill">系统管理</span>
+                  <span class="meta-pill">三源合并 OpenWRT 真实软件包</span>
+                </div>
+                <div class="hero-actions">
+                  <button class="btn primary" type="button" data-store-open-upload>上传安装包</button>
+                </div>
+              </div>
+              <div class="hero-art" aria-hidden="true">
+                <span class="hero-ring r1"></span><span class="hero-ring r2"></span>
+                <div class="hero-icon-wrap"><img src="/store-assets/icon-opmanager.png" alt=""></div>
+                <div class="hero-float"><strong>Agent 1.3.7</strong><span>运行中 · 8898</span></div>
+              </div>
+            </section>
+
+            <div class="section-head">
+              <div class="section-title">
+                <h2 id="storeSectionTitle">商店应用</h2>
+                <span class="section-sub" id="storeSectionSub">三源合并 13,142 包 · 多设备同装优先</span>
+              </div>
+              <div class="arch-filter" role="group" aria-label="架构分类">
+                <span class="arch-label">架构</span>
+                <button class="arch-chip active" type="button" data-store-sys="all"><span class="ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="5" width="17" height="11" rx="2"/><path d="M8 19.5h8M12 16v3.5"/></svg></span><span>全部系统</span><span class="n">13,157</span></button>
+                <button class="arch-chip" type="button" data-store-sys="openwrt"><span class="ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 9.5a12 12 0 0 1 16 0"/><path d="M7 13a8 8 0 0 1 10 0"/><path d="M10 16.5a3.5 3.5 0 0 1 4 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/></svg></span><span>OpenWRT / QWRT</span><span class="n">13,148</span></button>
+                <button class="arch-chip" type="button" data-store-sys="merlin"><span class="ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3.5 5 6.5v5.3c0 4.2 2.9 7.7 7 8.7 4.1-1 7-4.5 7-8.7V6.5l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg></span><span>ASUSWRT-Merlin</span><span class="n">10</span></button>
+                <button class="arch-chip" type="button" data-store-sys="universal"><span class="ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M4.5 9.5h15M4.5 14.5h15M12 4c2.2 2.2 3.2 5 3.2 8s-1 5.8-3.2 8c-2.2-2.2-3.2-5-3.2-8s1-5.8 3.2-8Z"/></svg></span><span>全平台通用</span><span class="n">1</span></button>
+              </div>
+              <div class="status-chips" role="group" aria-label="应用状态筛选">
+                <button class="chip active" type="button" data-store-status="all"><span>全部</span><span class="n">13,157</span></button>
+                <button class="chip" type="button" data-store-status="installed"><span>已安装</span><span class="n">0</span></button>
+                <button class="chip" type="button" data-store-status="available"><span>未安装</span><span class="n">13,157</span></button>
+                <button class="chip" type="button" data-store-status="update"><span>可更新</span><span class="n">0</span></button>
+              </div>
+            </div>
+
+            <div class="app-grid" id="storeGrid"></div>
+            <div class="empty-state hidden" id="storeEmpty">没有找到匹配的应用或软件包，试试更换关键词、分类或架构。</div>
+            <div class="store-pagination" id="storePagination">
+              <span class="page-info" id="storePageRange">-</span>
+              <div class="page-controls">
+                <button class="btn small" id="storePagePrev" type="button">上一页</button>
+                <span class="page-info" id="storePageInfo">1 / 1</span>
+                <button class="btn small" id="storePageNext" type="button">下一页</button>
+              </div>
+            </div>
+
+            <details class="panel store-upload-panel" id="storeUploadPanel">
+              <summary>批量下发安装包（.ipk / .apk / .opk）</summary>
+              <div class="form-row">
+                <label>选择安装包（.ipk / .apk / .opk）
+                  <input id="packageFile" type="file" accept=".ipk,.apk,.opk,.IPK,.APK,.OPK">
+                </label>
+              </div>
+              <div class="check-toolbar">
+                <label class="check-item inline-check"><input type="checkbox" id="appInstallAll"><span>全选设备</span></label>
+              </div>
+              <div id="appInstallDevices" class="check-list"></div>
+              <div class="form-row">
+                <button id="installPackageBtn" class="btn primary" type="button">批量下发安装</button>
+                <span id="packageInstallStatus" class="muted"></span>
+              </div>
+              <pre id="packageInstallResult" class="code-block">尚未下发安装包。</pre>
+              <p class="muted">通过路由器插件上传安装包并调用 opkg / apk 安装，插件写操作需开启；单台或多台均可下发，逐台返回结果。</p>
+            </details>
           </div>
         </div>
-        <div id="packageSummary" class="muted package-summary"></div>
-        <div class="table-wrap">
-          <table class="package-table">
-            <thead><tr><th>设备</th><th>包名</th><th>版本</th><th>架构</th><th>描述</th><th>操作</th></tr></thead>
-            <tbody id="packagesBody"><tr><td colspan="6" class="empty">请选择一台具体路由器查看应用列表</td></tr></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>批量下发安装包</h2></div>
-        <div class="form-row">
-          <label>选择安装包（.ipk / .apk / .opk）
-            <input id="packageFile" type="file" accept=".ipk,.apk,.opk,.IPK,.APK,.OPK">
-          </label>
-        </div>
-        <div class="check-toolbar">
-          <label class="check-item inline-check"><input type="checkbox" id="appInstallAll"><span>全选设备</span></label>
-        </div>
-        <div id="appInstallDevices" class="check-list"></div>
-        <div class="form-row">
-          <button id="installPackageBtn" class="btn primary" type="button">批量下发安装</button>
-          <span id="packageInstallStatus" class="muted"></span>
-        </div>
-        <pre id="packageInstallResult" class="code-block">尚未下发安装包。</pre>
-        <p class="muted">通过路由器插件上传安装包并调用 opkg / apk 安装，插件写操作需开启；单台或多台均可下发，逐台返回结果。</p>
+
+        <div class="drawer-backdrop" id="storeDrawerBackdrop"></div>
+        <aside class="detail-drawer" id="storeDetailDrawer" aria-label="应用详情">
+          <div class="drawer-head">
+            <strong>应用详情</strong>
+            <button class="icon-btn" type="button" id="storeDrawerClose" aria-label="关闭详情"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+          </div>
+          <div class="drawer-body">
+            <div class="drawer-app">
+              <div class="big-icon"><img id="storeDetailIcon" src="/store-assets/icon-default.png" alt="应用图标"></div>
+              <div class="drawer-app-info">
+                <h3 id="storeDetailTitle">应用名称</h3>
+                <span class="drawer-sub" id="storeDetailSub">分类 · 版本</span>
+                <span class="status-pill" id="storeDetailStatus">未安装</span>
+              </div>
+            </div>
+            <p class="drawer-desc" id="storeDetailDesc">应用描述。</p>
+            <div class="drawer-section">
+              <span class="drawer-section-label">应用信息</span>
+              <dl class="kv-list">
+                <dt>最新版本</dt><dd id="storeDetailVersion">-</dd>
+                <dt>安装包大小</dt><dd id="storeDetailSize">-</dd>
+                <dt>适用设备</dt><dd id="storeDetailDevices">-</dd>
+                <dt>数据来源</dt><dd id="storeDetailSource">-</dd>
+              </dl>
+              <div id="storeDetailExtra" class="store-extra-list"></div>
+            </div>
+            <div class="drawer-section hidden" id="storeDetailDevicesSection">
+              <span class="drawer-section-label">已安装设备（实时）</span>
+              <div class="store-device-list" id="storeDetailDeviceList"></div>
+            </div>
+            <div class="drawer-actions">
+              <button class="btn primary" type="button" id="storeDetailAction">上传安装包安装</button>
+              <button class="btn" type="button" id="storeDetailCancel">关闭</button>
+            </div>
+            <span class="drawer-note">已安装状态来自管理端实时读取的局域网设备插件应用列表；卸载会真实调用路由器插件卸载接口。</span>
+          </div>
+        </aside>
       </div>
     </section>
 
@@ -647,5 +798,7 @@
 
   <script src="/qrcode.js"></script>
   <script src="/app.js"></script>
+  <script src="/store-packages.js"></script>
+  <script src="/store.js"></script>
 </body>
 </html>
