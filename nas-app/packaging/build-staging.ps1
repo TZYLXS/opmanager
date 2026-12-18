@@ -84,6 +84,9 @@ New-Item -ItemType Directory -Force -Path $srv | Out-Null
 Copy-Item (Join-Path $proj 'app') (Join-Path $srv 'app') -Recurse -Force
 Copy-Item (Join-Path $proj 'web') (Join-Path $srv 'web') -Recurse -Force
 Copy-Item (Join-Path $proj 'config.example.json') $srv -Force
+$editionValue = if ($Root) { 'root' } else { 'package' }
+[System.IO.File]::WriteAllText((Join-Path $srv 'edition'), "$editionValue`n", (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "运行时版本标记：server/edition=$editionValue" -ForegroundColor Cyan
 
 # 2.1) 内置最新路由器插件包，供「一键安装/更新路由器插件」使用
 $routerDist = Join-Path $proj '..\router-plugin\dist'
@@ -154,7 +157,14 @@ Write-Host ("暂存文件数: {0}，总字节: {1:N0}" -f $files.Count, $sum) -F
 
 New-Item -ItemType Directory -Force -Path (Split-Path $archive) | Out-Null
 if (Test-Path $archive) { Remove-Item $archive -Force }
-tar -czf $archive -C $stage $appDirName
+$tarExe = (Get-Command tar -ErrorAction SilentlyContinue).Source
+if (-not $tarExe) {
+    foreach ($candidate in @('C:\Windows\System32\tar.exe', 'C:\Program Files\Git\usr\bin\tar.exe')) {
+        if (Test-Path $candidate) { $tarExe = $candidate; break }
+    }
+}
+if (-not $tarExe) { throw '未找到 tar 可执行文件' }
+& $tarExe -czf $archive -C $stage $appDirName
 if ($LASTEXITCODE -ne 0) { throw 'tar 打包失败' }
 
 $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()

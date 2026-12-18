@@ -17,12 +17,22 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
-from .oui import metadata as oui_metadata
+from .auth import (
+    AdminAuthError,
+    AuthManager,
+    COOKIE_NAME as AUTH_COOKIE_NAME,
+    LoginRateLimiter,
+    MAX_PASSWORD_LEN,
+    MIN_PASSWORD_LEN,
+    SESSION_TTL_SEC,
+    validate_password_policy,
+)
 from .adapters import (
     AdapterError,
     AuthError,
@@ -35,6 +45,7 @@ from .config import (
     WEB_DIR,
     delete_device_record,
     gateway_host_from_base_url,
+    installed_edition,
     load_config,
     normalize_base_url,
     password_env_name,
@@ -64,6 +75,15 @@ from .storage import Store, now_iso, redact
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
+
+# 标准版安装包（run-as=package）禁止以 root 身份对外提供 Web/API 服务；
+# 即使生命周期脚本被绕过直接执行 python -m app.main，也在此强制拒绝。
+if hasattr(os, "geteuid") and os.geteuid() == 0 and installed_edition() == "package":
+    print(
+        "错误：标准版 QWRT管理器 必须以专用用户 opmanager 运行，拒绝以 root 身份启动。",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 
 logger = logging.getLogger("opmanager")
 
@@ -244,6 +264,8 @@ def setup_logging() -> Path:
 
 CONFIG = load_config()
 STORE = Store()
+AUTH = AuthManager()
+LOGIN_LIMITER = LoginRateLimiter()
 ADAPTERS = {}
 for device in CONFIG.get("devices", []):
     if device.get("enabled", True):
@@ -540,14 +562,107 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         logger.info("%s - %s", self.address_string(), fmt % args)
 
-    def _json(self, status: int, payload: dict | list) -> None:
+    def _json(self, status: int, payload: dict | list,
+              cookies: list[str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for cookie in cookies or []:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
+
+    def _client_ip(self) -> str:
+        try:
+            return str(self.client_address[0])
+        except (IndexError, TypeError):
+            return "unknown"
+
+    def _cookie_token(self) -> str:
+        raw = str(self.headers.get("Cookie") or "")
+        if not raw:
+            return ""
+        cookie = SimpleCookie()
+        try:
+            cookie.load(raw)
+        except Exception:  # noqa: BLE001
+            return ""
+        morsel = cookie.get(AUTH_COOKIE_NAME)
+        return str(morsel.value) if morsel is not None else ""
+
+    def _cookie_secure(self) -> bool:
+        proto = str(self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        ssl_flag = str(self.headers.get("X-Forwarded-Ssl") or "").strip().lower()
+        return proto == "https" or ssl_flag == "on"
+
+    def _session_cookie(self, token: str, max_age: int = SESSION_TTL_SEC) -> str:
+        parts = [
+            f"{AUTH_COOKIE_NAME}={token}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Strict",
+            f"Max-Age={int(max_age)}",
+        ]
+        if self._cookie_secure():
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _clear_session_cookie(self) -> str:
+        return self._session_cookie("", max_age=0)
+
+    def _is_authenticated(self) -> bool:
+        return AUTH.validate_session(self._cookie_token())
+
+    def _guard_request(self, method: str, path: str) -> bool:
+        """统一访问门禁：除登录/健康检查/插件令牌回写外，全部接口与报告需已登录会话。"""
+        is_api = path.startswith("/api/")
+        is_report = path.startswith("/reports/")
+        if not is_api and not is_report:
+            return True
+
+        if method == "GET" and path == "/api/health":
+            return True
+        if method == "GET" and path == "/api/auth/status":
+            return True
+        if method == "POST" and path in {"/api/auth/setup", "/api/auth/login", "/api/auth/logout"}:
+            return True
+        if method in {"GET", "POST"} and path == "/api/plugin/traffic-backup":
+            # 路由器 Lite/Go 插件流量回写：由设备专属 Token 在处理器内鉴权。
+            return True
+
+        if not self._is_authenticated():
+            cookies = [self._clear_session_cookie()] if self._cookie_token() else None
+            self._json(
+                401,
+                {"ok": False, "code": "unauthorized", "error": "未登录或登录会话已过期"},
+                cookies=cookies,
+            )
+            return False
+
+        if method in {"POST", "DELETE", "PUT", "PATCH"}:
+            if str(self.headers.get("X-Requested-With") or "") != "QWRTManager":
+                self._json(403, {
+                    "ok": False,
+                    "code": "csrf_failed",
+                    "error": "缺少请求来源校验头",
+                })
+                return False
+            origin = str(self.headers.get("Origin") or "").strip()
+            if origin:
+                host = str(self.headers.get("Host") or "").strip().lower()
+                origin_host = urlparse(origin).netloc.strip().lower()
+                if host and origin_host and origin_host != host:
+                    self._json(403, {
+                        "ok": False,
+                        "code": "csrf_failed",
+                        "error": "跨站请求已拒绝",
+                    })
+                    return False
+        return True
 
     def _read_json(self, max_bytes: int = 1_048_576) -> dict:
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -580,6 +695,9 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = self._query()
 
+        if not self._guard_request("GET", path):
+            return
+
         if path in STATIC_FILES:
             filename, mime = STATIC_FILES[path]
             self._serve_static(filename, mime)
@@ -593,8 +711,20 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {
                 "ok": True,
                 "version": __version__,
-                "oui": oui_metadata(),
                 "ts": now_iso(),
+            })
+            return
+
+        if path == "/api/auth/status":
+            corrupt = AUTH.corrupt()
+            authenticated = False if corrupt else self._is_authenticated()
+            self._json(200, {
+                "ok": True,
+                "configured": AUTH.configured(),
+                "authenticated": authenticated,
+                "corrupt": corrupt,
+                "password_min_length": MIN_PASSWORD_LEN,
+                "password_max_length": MAX_PASSWORD_LEN,
             })
             return
 
@@ -759,11 +889,27 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = self._query()
 
+        if not self._guard_request("POST", path):
+            return
+
         try:
             max_body = 45 * 1024 * 1024 if path == "/api/packages/install-batch" else 1_048_576
             body = self._read_json(max_body)
         except (json.JSONDecodeError, ValueError) as exc:
             self._json(400, {"ok": False, "error": f"无效 JSON: {exc}"})
+            return
+
+        if path == "/api/auth/setup":
+            self._handle_auth_setup(body)
+            return
+        if path == "/api/auth/login":
+            self._handle_auth_login(body)
+            return
+        if path == "/api/auth/logout":
+            self._handle_auth_logout()
+            return
+        if path == "/api/auth/password":
+            self._handle_auth_password(body)
             return
 
         parts = [p for p in path.split("/") if p]
@@ -859,6 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        if not self._guard_request("DELETE", path):
+            return
         parts = [p for p in path.split("/") if p]
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "devices":
             device_id = parts[2]
@@ -895,6 +1043,118 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "deleted": device_id, "name": name})
             return
         self._json(404, {"ok": False, "error": f"未知路径: {path}"})
+
+    def _handle_auth_setup(self, body: dict) -> None:
+        password = str(body.get("password") or "")
+        confirm = body.get("password_confirm")
+        if isinstance(confirm, str) and confirm != password:
+            self._json(400, {"ok": False, "code": "password_mismatch", "error": "两次输入的密码不一致"})
+            return
+        try:
+            validate_password_policy(password)
+            AUTH.setup(password)
+        except AdminAuthError as exc:
+            self._json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("初始化管理员密码失败")
+            self._json(500, {"ok": False, "code": "error", "error": f"设置管理员密码失败：{exc}"})
+            return
+        token = AUTH.create_session()
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "auth_setup",
+            "params": {},
+            "source": "web",
+            "status": "success",
+        })
+        logger.info("已初始化管理端管理员密码（来源 IP %s）", self._client_ip())
+        self._json(
+            200,
+            {"ok": True, "configured": True, "authenticated": True},
+            cookies=[self._session_cookie(token)],
+        )
+
+    def _handle_auth_login(self, body: dict) -> None:
+        client_ip = self._client_ip()
+        retry = LOGIN_LIMITER.retry_after(client_ip)
+        if retry > 0:
+            self._json(429, {
+                "ok": False,
+                "code": "rate_limited",
+                "error": f"尝试次数过多，请 {retry} 秒后重试",
+                "retry_after": retry,
+            })
+            return
+        password = str(body.get("password") or "")
+        try:
+            if not AUTH.configured():
+                raise AdminAuthError("尚未设置管理员密码", "not_configured", 409)
+            ok = AUTH.verify_password(password)
+        except AdminAuthError as exc:
+            self._json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("管理员登录失败")
+            self._json(500, {"ok": False, "code": "error", "error": f"登录失败：{exc}"})
+            return
+        if not ok:
+            LOGIN_LIMITER.record_failure(client_ip)
+            logger.warning("管理端登录密码错误（来源 IP %s）", client_ip)
+            self._json(401, {"ok": False, "code": "invalid_credentials", "error": "管理员密码错误"})
+            return
+        LOGIN_LIMITER.record_success(client_ip)
+        token = AUTH.create_session()
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "login",
+            "params": {"ip": client_ip},
+            "source": "web",
+            "status": "success",
+        })
+        logger.info("管理端登录成功（来源 IP %s）", client_ip)
+        self._json(
+            200,
+            {"ok": True, "configured": True, "authenticated": True},
+            cookies=[self._session_cookie(token)],
+        )
+
+    def _handle_auth_logout(self) -> None:
+        token = self._cookie_token()
+        if token:
+            AUTH.revoke_session(token)
+        self._json(200, {"ok": True, "authenticated": False}, cookies=[self._clear_session_cookie()])
+
+    def _handle_auth_password(self, body: dict) -> None:
+        current = str(body.get("current_password") or "")
+        new_password = str(body.get("new_password") or "")
+        confirm = body.get("new_password_confirm")
+        if isinstance(confirm, str) and confirm != new_password:
+            self._json(400, {"ok": False, "code": "password_mismatch", "error": "两次输入的新密码不一致"})
+            return
+        try:
+            AUTH.change_password(current, new_password)
+        except AdminAuthError as exc:
+            self._json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("修改管理员密码失败")
+            self._json(500, {"ok": False, "code": "error", "error": f"修改管理员密码失败：{exc}"})
+            return
+        token = AUTH.create_session()
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "auth_password_change",
+            "params": {},
+            "source": "web",
+            "status": "success",
+        })
+        logger.info("管理端管理员密码已修改（来源 IP %s）", self._client_ip())
+        self._json(
+            200,
+            {"ok": True, "authenticated": True},
+            cookies=[self._session_cookie(token)],
+        )
 
     def _install_plugin_result(self, device_id: str, package_selector=None,
                                audit_action: str = "install_plugin") -> tuple[int, dict]:
@@ -1914,6 +2174,10 @@ class Handler(BaseHTTPRequestHandler):
         return secrets.compare_digest(token, expected)
 
     def _handle_traffic_backup_get(self, query: dict[str, str]) -> None:
+        token = self._plugin_request_token(self.headers)
+        if not token:
+            self._json(401, {"ok": False, "code": "unauthorized", "error": "invalid token"})
+            return
         info = {
             "id": query.get("bridge_id") or query.get("id") or "",
             "lan_mac": query.get("lan_mac") or "",
@@ -1922,7 +2186,6 @@ class Handler(BaseHTTPRequestHandler):
         if device is None:
             self._json(404, {"ok": False, "code": "device_not_found", "error": "未找到对应设备"})
             return
-        token = self._plugin_request_token(self.headers)
         if not self._plugin_auth_ok(token, device):
             self._json(401, {"ok": False, "code": "unauthorized", "error": "invalid token"})
             return
@@ -1945,6 +2208,10 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _handle_traffic_backup_post(self, body: dict) -> None:
+        token = self._plugin_request_token(self.headers)
+        if not token:
+            self._json(401, {"ok": False, "code": "unauthorized", "error": "invalid token"})
+            return
         body = body or {}
         raw_info = body.get("identity")
         info = raw_info if isinstance(raw_info, dict) else {}
@@ -1957,7 +2224,6 @@ class Handler(BaseHTTPRequestHandler):
         if device is None:
             self._json(404, {"ok": False, "code": "device_not_found", "error": "未找到对应设备"})
             return
-        token = self._plugin_request_token(self.headers)
         if not self._plugin_auth_ok(token, device):
             self._json(401, {"ok": False, "code": "unauthorized", "error": "invalid token"})
             return
@@ -2100,6 +2366,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(content)
 
@@ -3186,6 +3454,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(content)
 

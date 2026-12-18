@@ -61,16 +61,29 @@ function showAlert(message, ok = false) {
   alertTimer = setTimeout(hideAlert, ok ? 5000 : 8000);
 }
 
+let appStarted = false;
+
 async function api(path, options = {}) {
-  const resp = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const opts = { credentials: "same-origin", ...options };
+  const headers = new Headers(options.headers || {});
+  if (!headers.has("Content-Type") && opts.body !== undefined && !(opts.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+  headers.set("X-Requested-With", "QWRTManager");
+  opts.headers = headers;
+  const resp = await fetch(path, opts);
   let payload = null;
   try {
     payload = await resp.json();
   } catch {
     throw new Error(`HTTP ${resp.status}：响应不是 JSON`);
+  }
+  if (resp.status === 401 && !path.startsWith("/api/auth/") && !path.startsWith("/api/plugin/")) {
+    lockApp("登录已过期，请重新登录");
+    const error = new Error("未登录或登录会话已过期");
+    error.code = "unauthorized";
+    error.payload = payload;
+    throw error;
   }
   if (!resp.ok || payload.ok === false) {
     const error = new Error(payload.error || `HTTP ${resp.status}`);
@@ -79,6 +92,134 @@ async function api(path, options = {}) {
     throw error;
   }
   return payload;
+}
+
+function showAuthError(message) {
+  const box = $("authError");
+  if (!box) return;
+  box.textContent = message || "";
+  box.className = message ? "alert" : "alert hidden";
+}
+
+function setAuthFormMode(configured, message = "") {
+  document.body.classList.add("auth-locked");
+  const overlay = $("authOverlay");
+  if (overlay) overlay.classList.remove("hidden");
+  $("authChecking")?.classList.add("hidden");
+  const form = $("authForm");
+  if (!form) return;
+  form.classList.remove("hidden");
+  const setupMode = !configured;
+  $("authMode").value = setupMode ? "setup" : "login";
+  $("authPasswordLabel").textContent = setupMode ? "设置管理员密码" : "管理员密码";
+  $("authConfirmWrap").classList.toggle("hidden", !setupMode);
+  $("authConfirmPassword").required = setupMode;
+  $("authPassword").autocomplete = setupMode ? "new-password" : "current-password";
+  $("authPassword").value = "";
+  $("authConfirmPassword").value = "";
+  $("authSubtitle").textContent = setupMode ? "首次使用：设置管理员密码" : "请输入管理员密码登录";
+  $("authHint").textContent = setupMode
+    ? "首次使用请设置管理员密码（至少 8 位）。设置后，所有设备数据、报告和操作接口都需要登录后访问。"
+    : "管理端已启用访问控制，登录会话 12 小时内有效。";
+  $("authSubmitBtn").textContent = setupMode ? "设置密码并进入" : "登录";
+  showAuthError(message);
+  $("authPassword").focus();
+}
+
+function lockApp(message = "登录已过期，请重新登录") {
+  if (state.timer) {
+    clearInterval(state.timer);
+    state.timer = null;
+  }
+  appStarted = false;
+  setAuthFormMode(true, message);
+}
+
+async function refreshAuthStatus() {
+  const status = await api("/api/auth/status");
+  if (status.corrupt) {
+    throw new Error("认证配置文件损坏，请检查数据目录中的 auth.json");
+  }
+  if (status.authenticated) {
+    document.body.classList.remove("auth-locked");
+    $("authOverlay")?.classList.add("hidden");
+    startAppData();
+    return true;
+  }
+  setAuthFormMode(!!status.configured, "");
+  return false;
+}
+
+async function handleAuthSubmit(event) {
+  event.preventDefault();
+  const mode = $("authMode").value;
+  const password = $("authPassword").value;
+  const confirm = $("authConfirmPassword").value;
+  if (mode === "setup") {
+    if (password.length < 8) {
+      showAuthError("管理员密码长度至少 8 位");
+      return;
+    }
+    if (password !== confirm) {
+      showAuthError("两次输入的密码不一致");
+      return;
+    }
+  }
+  const btn = $("authSubmitBtn");
+  btn.disabled = true;
+  try {
+    const payload = await api(mode === "setup" ? "/api/auth/setup" : "/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(mode === "setup"
+        ? { password, password_confirm: confirm }
+        : { password }),
+    });
+    if (payload.authenticated) {
+      $("authPassword").value = "";
+      $("authConfirmPassword").value = "";
+      showAuthError("");
+      document.body.classList.remove("auth-locked");
+      $("authOverlay")?.classList.add("hidden");
+      startAppData();
+    }
+  } catch (err) {
+    showAuthError(err.message || "登录失败");
+    $("authPassword").value = "";
+    $("authConfirmPassword").value = "";
+    $("authPassword").focus();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function logoutAdmin() {
+  try {
+    await api("/api/auth/logout", { method: "POST", body: "{}" });
+  } catch { /* 已退出或会话失效都回到登录页 */ }
+  lockApp("已退出登录，请输入管理员密码重新登录");
+}
+
+async function startAppData() {
+  if (appStarted) return;
+  appStarted = true;
+  try {
+    await loadConfig();
+    await loadDevices();
+    await loadState();
+    const d = currentDevice();
+    if (!d.last_ts && d.id) {
+      await pollNow(true);
+    }
+  } catch (err) {
+    appStarted = false;
+    if (err.code === "unauthorized") {
+      lockApp("登录已过期，请重新登录");
+    } else {
+      showAlert(`初始化失败：${err.message}`);
+    }
+    return;
+  }
+  startAutoRefresh();
 }
 
 function fmtUptime(sec) {
@@ -2368,6 +2509,58 @@ function startAutoRefresh() {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  $("authForm")?.addEventListener("submit", handleAuthSubmit);
+  $("logoutBtn")?.addEventListener("click", () => logoutAdmin());
+  $("changePasswordBtn")?.addEventListener("click", () => {
+    $("passwordError").className = "alert hidden";
+    $("passwordError").textContent = "";
+    $("passwordForm").reset();
+    if (typeof $("passwordDialog").showModal === "function") {
+      $("passwordDialog").showModal();
+    }
+    $("currentPassword")?.focus();
+  });
+  $("cancelPasswordBtn")?.addEventListener("click", () => $("passwordDialog").close());
+  $("passwordForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errorBox = $("passwordError");
+    errorBox.className = "alert hidden";
+    errorBox.textContent = "";
+    const current = $("currentPassword").value;
+    const next = $("newPassword").value;
+    const confirm = $("confirmNewPassword").value;
+    if (next.length < 8) {
+      errorBox.textContent = "新密码长度至少 8 位";
+      errorBox.className = "alert";
+      return;
+    }
+    if (next !== confirm) {
+      errorBox.textContent = "两次输入的新密码不一致";
+      errorBox.className = "alert";
+      return;
+    }
+    const btn = $("savePasswordBtn");
+    btn.disabled = true;
+    try {
+      await api("/api/auth/password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: current,
+          new_password: next,
+          new_password_confirm: confirm,
+        }),
+      });
+      $("passwordDialog").close();
+      $("passwordForm").reset();
+      showAlert("管理员密码已更新，其他登录会话已失效", true);
+    } catch (err) {
+      errorBox.textContent = err.message || "修改密码失败";
+      errorBox.className = "alert";
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
@@ -2509,15 +2702,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   syncWifiSmartForm();
   syncWifiBatchSmartMode();
   try {
-    await loadConfig();
-    await loadDevices();
-    await loadState();
-    const d = currentDevice();
-    if (!d.last_ts && d.id) {
-      await pollNow(true);
-    }
+    await refreshAuthStatus();
   } catch (err) {
-    showAlert(`初始化失败：${err.message}`);
+    $("authChecking")?.classList.add("hidden");
+    $("authForm")?.classList.add("hidden");
+    $("authSubtitle")?.replaceChildren(document.createTextNode("无法连接管理端"));
+    showAuthError(err.message || "认证状态检查失败");
   }
-  startAutoRefresh();
 });

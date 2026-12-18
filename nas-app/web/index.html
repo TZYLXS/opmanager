@@ -7,7 +7,34 @@
   <link rel="icon" type="image/png" href="/icon.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="auth-locked">
+  <div id="authOverlay" class="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img class="logo" src="/icon.png" alt="QWRT管理器">
+        <div class="auth-brand-text">
+          <h2 id="authTitle">QWRT管理器</h2>
+          <span id="authSubtitle" class="muted">正在检查登录状态...</span>
+        </div>
+      </div>
+      <div id="authError" class="alert hidden"></div>
+      <form id="authForm" class="form-stack hidden" autocomplete="off">
+        <input type="hidden" id="authMode" value="login">
+        <label class="auth-field">
+          <span id="authPasswordLabel">管理员密码</span>
+          <input id="authPassword" type="password" maxlength="128" autocomplete="current-password" required>
+        </label>
+        <label id="authConfirmWrap" class="auth-field hidden">
+          <span>确认密码</span>
+          <input id="authConfirmPassword" type="password" maxlength="128" autocomplete="new-password">
+        </label>
+        <p id="authHint" class="muted auth-hint"></p>
+        <button id="authSubmitBtn" type="submit" class="btn primary">登录</button>
+      </form>
+      <div id="authChecking" class="muted">正在连接管理端...</div>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="brand">
       <img class="logo" src="/icon.png" alt="QWRT管理器">
@@ -21,6 +48,8 @@
       <span id="modeBadge" class="badge">未连接</span>
       <span id="lastTs" class="last-ts">尚未采集</span>
       <button id="pollBtn" class="btn primary">立即巡检</button>
+      <button id="changePasswordBtn" class="btn" type="button">修改密码</button>
+      <button id="logoutBtn" class="btn" type="button">退出登录</button>
     </div>
   </header>
 
@@ -572,7 +601,7 @@
         </div>
         <pre id="updateResult" class="code-block">尚未更新。</pre>
         <p class="muted">
-          优先使用 FPK 内置的完整路由器插件包（1.3.5 四架构 ipk/apk 八包），不依赖 GitHub；仅当内置包缺失时才尝试从更新源仓库下载。支持全选设备或单选设备。
+          优先使用 FPK 内置的完整路由器插件包（1.3.7 四架构 ipk/apk 八包），不依赖 GitHub；仅当内置包缺失时才尝试从更新源仓库下载。支持全选设备或单选设备。
         </p>
       </div>
       <div class="panel">
@@ -589,6 +618,31 @@
       </div>
     </section>
   </main>
+
+  <dialog id="passwordDialog" class="auth-dialog">
+    <form id="passwordForm" class="form-stack" autocomplete="off">
+      <div class="panel-head">
+        <h2>修改管理员密码</h2>
+      </div>
+      <div id="passwordError" class="alert hidden"></div>
+      <label class="auth-field">
+        <span>当前密码</span>
+        <input id="currentPassword" type="password" maxlength="128" autocomplete="current-password" required>
+      </label>
+      <label class="auth-field">
+        <span>新密码（至少 8 位）</span>
+        <input id="newPassword" type="password" maxlength="128" autocomplete="new-password" required>
+      </label>
+      <label class="auth-field">
+        <span>确认新密码</span>
+        <input id="confirmNewPassword" type="password" maxlength="128" autocomplete="new-password" required>
+      </label>
+      <div class="form-row auth-dialog-actions">
+        <button id="savePasswordBtn" type="submit" class="btn primary">保存新密码</button>
+        <button id="cancelPasswordBtn" type="button" class="btn">取消</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/qrcode.js"></script>
   <script src="/app.js"></script>

@@ -1,21 +1,32 @@
 #!/bin/bash
-# 升级前如以 root 执行，先把数据目录属主收敛给专用包用户，避免新标准版无法写入。
+# 升级前如以 root 执行：仅当目标不是 root 兼容版时，把数据目录属主收敛给专用用户。
 set -u
 
 APPNAME="${TRIM_APPNAME:-opmanager}"
-APPDEST="${TRIM_APPDEST:-/var/apps/${APPNAME}}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_PKG_DIR="$(cd "${SCRIPT_DIR}/.." 2>/dev/null && pwd || true)"
+APPDEST="${TRIM_APPDEST:-${SCRIPT_PKG_DIR}}"
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
 PRIV_FILE="${APPDEST}/config/privilege"
+EDITION_FILE="${APPDEST}/server/edition"
 
-privilege_value() {
-  [ -f "${PRIV_FILE}" ] || return 0
-  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${PRIV_FILE}" 2>/dev/null | head -n 1
+privilege_value_from() {
+  local file="$1"
+  [ -f "${file}" ] || return 0
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${file}" 2>/dev/null | head -n 1
 }
 
-RUN_USER="${TRIM_USERNAME:-$(privilege_value username)}"
-[ -n "${RUN_USER}" ] || RUN_USER="opmanager"
-RUN_GROUP="${TRIM_GROUPNAME:-$(privilege_value groupname)}"
-[ -n "${RUN_GROUP}" ] || RUN_GROUP="${RUN_USER}"
+# 老版本可能没有 edition 文件，回退读取旧 privilege（APPDEST 与 /var/apps 下各一份）。
+if [ -f "${EDITION_FILE}" ]; then
+  OLD_EDITION="$(tr -d ' \r\n\t' < "${EDITION_FILE}" 2>/dev/null | head -c 32)"
+else
+  OLD_EDITION="$(privilege_value_from "${PRIV_FILE}" run-as)"
+  [ -n "${OLD_EDITION}" ] || OLD_EDITION="$(privilege_value_from "${SCRIPT_PKG_DIR}/config/privilege" run-as)"
+fi
+[ "${OLD_EDITION}" = "root" ] && exit 0
+
+RUN_USER="${TRIM_USERNAME:-opmanager}"
+RUN_GROUP="${TRIM_GROUPNAME:-${RUN_USER}}"
 
 if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && id "${RUN_USER}" >/dev/null 2>&1 && [ -d "${DATA_DIR}" ]; then
   chown -R "${RUN_USER}:${RUN_GROUP}" "${DATA_DIR}" 2>/dev/null \

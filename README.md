@@ -7,7 +7,7 @@
 - 路由器：360T7（Qihoo 360T7 / MediaTek MT7981 / 2 核 Cortex-A53），QWRT R25.9.18（OpenWrt 24.10.2，kernel 6.6.106，aarch64）
 - 路由器：ZBT WE826-Q（QCA9533），ImmortalWrt 21.02.7（ath79/generic，mips_24kc 大端）
 - 路由器：Netgear R7000，ASUSWRT-Merlin（BCM4709 / ARMv7，插件使用 GOARM=5 构建，支持只读识别与展示 USB-WAN）
-- NAS：飞牛 fnOS，应用名 `QWRT管理器`（x86 包名 `opmanager`，版本 1.7.0）/ `QWRT管理器-ARM64`（ARM 包名 `opmanager-arm64`，版本按 X.X.9 规则为 1.7.9），端口 8891；标准版由 fnOS 专用用户 `opmanager` 运行（`config/privilege` 为 `run-as: package`），另提供 `-root` 兼容版（`run-as: root`）
+- NAS：飞牛 fnOS，应用名 `QWRT管理器`（x86 包名 `opmanager`，版本 1.8.0）/ `QWRT管理器-ARM64`（ARM 包名 `opmanager-arm64`，版本按 X.X.9 规则为 1.8.9），端口 8891；标准版强制由 fnOS 专用用户 `opmanager` 运行（`config/privilege` 为 `run-as: package` + 运行时 `server/edition=package` 双重校验，拒绝 root 启动），另提供 `-root` 兼容版（`run-as: root`，独立标记）
 
 ## 组成
 
@@ -17,8 +17,8 @@
 | 路由器插件安装包 | `dist/openwrt-manager-agent_1.3.7_*.ipk/.apk` | arm64/armv7/mipsel_24kc/mips_24kc 的 opkg/apk 包，已内置进 NAS 供一键安装 |
 | Lite 插件源码 | `router-plugin/lite` | 纯 Lua 零二进制精简插件（K2P 等小闪存设备用），`1.3.9-lite`：监听 8898、自动维护防火墙 8898 白名单、支持 `/api/v1/packages` 读取 opkg/apk 应用列表及 `/api/v1/packages/remove` 卸载应用、终端流量统计写入 `/tmp/opm-lite/traffic.json` 并定期/停服回写管理端、重启 /tmp 丢失后自动从管理端恢复；LuCI「服务 → QWRT管理器 Lite」可配置管理端地址 `manager_url` |
 | NAS 应用源码 | `nas-app/` | Python 标准库后端 + 原生前端，无第三方依赖（一键安装使用 NAS 自带的 sshpass + ssh） |
-| NAS 安装包 | `dist/opmanager_1.7.0_x86_64.fpk`、`dist/opmanager-arm64_1.7.9_arm64.fpk` | 标准版已签名 fnOS FPK：`config/privilege` 为 `run-as: package` + `username/groupname: opmanager`，常驻服务以专用用户运行（内含 1.3.7 四架构八包 + `openwrt-manager-lite_1.3.9_all.ipk`；x86 清单版本 1.7.0，ARM 清单版本按 X.X.9 规则为 1.7.9） |
-| NAS root 兼容版 | `dist/opmanager_1.7.0-root_x86_64.fpk`、`dist/opmanager-arm64_1.7.9-root_arm64.fpk` | root 兼容版已签名 FPK：`config/privilege` 为 `run-as: root`，其余代码与标准版一致，适用于旧环境或需要 root 的场景（发布在 GitHub 仓库 Release） |
+| NAS 安装包 | `dist/opmanager_1.8.0_x86_64.fpk`、`dist/opmanager-arm64_1.8.9_arm64.fpk` | 标准版已签名 fnOS FPK：`config/privilege` 为 `run-as: package` + `username/groupname: opmanager`，内置 `server/edition=package`，常驻服务强制以专用用户运行（内含 1.3.7 四架构八包 + `openwrt-manager-lite_1.3.9_all.ipk`；x86 清单版本 1.8.0，ARM 清单版本按 X.X.9 规则为 1.8.9） |
+| NAS root 兼容版 | `dist/opmanager_1.8.0-root_x86_64.fpk`、`dist/opmanager-arm64_1.8.9-root_arm64.fpk` | root 兼容版已签名 FPK：`config/privilege` 为 `run-as: root` + `server/edition=root`，其余代码与标准版一致，适用于旧环境或需要 root 的场景（发布在 GitHub 仓库 Release） |
 | 跨网段中继 | `scripts/tcp_relay.py` | 仅在 NAS 无法直达路由器 LAN 时临时使用 |
 
 ## 已展示指标
@@ -81,8 +81,8 @@ LuCI 页面可查看运行状态、监听地址、令牌、最近操作与日志
 
 ## NAS 端安装与配置
 
-1. 在 fnOS 应用中心安装 `opmanager_1.7.0_x86_64.fpk`（ARM 设备安装 `opmanager-arm64_1.7.9_arm64.fpk`）。
-2. 访问 `http://<NAS IP>:8891/`，在「接入」菜单填写路由器 IP 与连接密钥（路由器 root 登录密码），点击「添加新设备」或「保存」，然后在「API Token 下发」面板勾选设备并点击「一键下发 API Token」；「批量测试」可验证已配置设备与表单 IP 是否可达、Token 是否有效。
+1. 在 fnOS 应用中心安装 `opmanager_1.8.0_x86_64.fpk`（ARM 设备安装 `opmanager-arm64_1.8.9_arm64.fpk`）。
+2. 访问 `http://<NAS IP>:8891/`，首次使用先设置管理员密码（至少 8 位），登录后再在「接入」菜单填写路由器 IP 与连接密钥（路由器 root 登录密码），点击「添加新设备」或「保存」，然后在「API Token 下发」面板勾选设备并点击「一键下发 API Token」；「批量测试」可验证已配置设备与表单 IP 是否可达、Token 是否有效。
 3. 在「接入」菜单点击「一键更新选中设备」即可按更新源仓库的最新 Release 通过 SSH 安装或更新路由器插件（需路由器开启 SSH，NAS 可访问 22 端口）；也可单独保存接入配置后使用单台安装接口。插件包默认内置在 NAS 应用中，更新源可在同页配置。
 4. 也可手工编辑数据目录 `/vol2/@appdata/opmanager/config.json`，设备项示例：
 
@@ -127,7 +127,12 @@ python scripts/tcp_relay.py 0.0.0.0 18898 192.168.1.1 8898
 
 ## NAS 端 API
 
-- `GET /api/health`：应用健康检查
+- `GET /api/health`：应用健康检查（无需登录，仅返回 ok/version/ts）
+- `GET /api/auth/status`：登录状态检查（无需登录，返回 configured/authenticated）
+- `POST /api/auth/setup`：首次设置管理员密码，body `{password, password_confirm}`（仅未初始化时可调用）
+- `POST /api/auth/login` / `POST /api/auth/logout`：登录 / 退出登录，登录成功写入 HttpOnly 会话 Cookie
+- `POST /api/auth/password`：修改管理员密码，body `{current_password, new_password, new_password_confirm}`，成功后旧会话全部失效
+- 除上述公开认证接口、健康检查及带设备 Token 的 `/api/plugin/traffic-backup` 外，其余 `/api/*` 与 `/reports/*` 均需携带有效登录会话 Cookie；POST/DELETE 需带 `X-Requested-With: QWRTManager` 且同源 `Origin`
 - `GET /api/config`：配置摘要（含 `has_token`/`token_env`）
 - `GET /api/devices`：设备列表与在线状态
 - `GET /api/state?device_id=...`：最新完整状态
@@ -172,7 +177,8 @@ python scripts/tcp_relay.py 0.0.0.0 18898 192.168.1.1 8898
 - 路由端 Agent 仅监听局域网，所有查询/动作接口校验令牌；写操作支持 `confirm`/`dry_run`。
 - 插件启动时自动维护防火墙 TCP 8898 放行规则（`openwrt-manager-agent-<端口>`），默认放行 `0.0.0.0/0`；可在 LuCI 或 UCI 设置 `firewall_auto=1` 与 `firewall_whitelist`（IP/CIDR 逗号分隔）。配置白名单后防火墙仅放行这些来源，HTTP 接口同时校验来源 IP（本机回环始终允许）。
 - NAS 端令牌与密码保存在 `device.env`（600），不进入代码包与前端配置接口（仅返回 `has_token`/`has_password`）；SSH 安装通过 `sshpass -e` 经环境变量传密码，不出现在命令行参数中。
-- 标准版常驻服务以 fnOS 专用用户 `opmanager` 运行，不以 root 对外提供 Web/API：`cmd/main` 若由 root 拉起会先收敛数据目录属主并通过 `runuser/su` 降权，`install_callback`/`upgrade_callback`/`upgrade_init` 会把历史 root 数据目录归属改为 `opmanager`；root 兼容版通过 `config/privilege` 的 `run-as: root` 保持 root 运行。
+- 访问控制：首次打开 Web 界面设置管理员密码（PBKDF2-HMAC-SHA256 60 万次迭代 + 随机盐，写入数据目录 `auth.json`，权限 0600）；登录后签发 HttpOnly / SameSite=Strict 会话 Cookie（12 小时滑动有效期）。除 `/api/health`、`/api/auth/status`、`/api/auth/setup`、`/api/auth/login`、`/api/auth/logout` 与使用设备专属 Token 的 `/api/plugin/traffic-backup` 外，全部 `/api/*` 接口与 `/reports/*` 报告均需登录会话；写操作额外校验 `X-Requested-With: QWRTManager` 与同源 `Origin`；登录失败 5 次锁定 60 秒；支持修改密码（使旧会话全部失效）与退出登录。
+- 标准版常驻服务以 fnOS 专用用户 `opmanager` 运行，不以 root 对外提供 Web/API：安装包内置 `server/edition=package` 标记，`cmd/main` 在 root 拉起时通过 `runuser/su` 降权并在 `spawn_server`/`exec_server` 拒绝 root 启动，Python 启动时再次校验 `euid==0` 立即退出；`install_callback`/`upgrade_callback` 按标记同步重写 `${APPDEST}/config/privilege` 与 `/var/apps/<app>/config/privilege` 两处权限文件并把数据目录归属收敛给 `opmanager`，`upgrade_init` 对历史 root 数据目录提前收敛；root 兼容版使用 `server/edition=root` 与 `run-as: root` 保持 root 运行。
 - NAS 端写操作、接入配置保存与插件安装通过审计日志记录并做参数脱敏。
 - 被测路由器已按要求卸载 `msd_lite`、`xupnpd`、`p910nd/usb-printer`、`samba` 及其 LuCI 残留，释放 overlay 可写空间（清理前约 6.3M 已用，清理后约 4.2M 已用 / 30.8M 可用）。
 
@@ -192,7 +198,7 @@ NAS FPK（在 NAS devpack 目录用 fnpack 1.3.4 签名构建）：
 # 上传 build/opmanager-<ver>-src.tar.gz 到 NAS devpack/opmanager 后：
 bash /vol2/@appdata/legado-web/devpack/opmanager/remote-build.sh <ver>
 
-# 标准版 ARM64 管理端：版本按 X.X.9 规则（如管理端 1.7.0 -> ARM 版本 1.7.9），包名 opmanager-arm64，应用名 QWRT管理器-ARM64
+# 标准版 ARM64 管理端：版本按 X.X.9 规则（如管理端 1.8.0 -> ARM 版本 1.8.9），包名 opmanager-arm64，应用名 QWRT管理器-ARM64
 & 'D:\iot\openwrt-manager\nas-app\packaging\build-staging.ps1' -Arm64
 # 上传 build/opmanager-arm64-<ver>-src-arm64.tar.gz 到 NAS devpack/opmanager-arm64 后解包并用 fnpack 1.3.4 build 签名
 

@@ -1,35 +1,91 @@
 #!/bin/bash
-# 安装完成：准备可写数据/日志目录，放入设备密码环境变量模板；
-# 标准版把历史 root 数据目录归属收敛给专用包用户 opmanager。
+# 安装完成：按内置版本标记强制写入 config/privilege，准备数据目录。
+# 标准版：run-as=package，数据目录归属收敛给专用包用户 opmanager。
+# root 兼容版：run-as=root，不改数据目录属主。
 set -u
 
 APPNAME="${TRIM_APPNAME:-opmanager}"
-APPDEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_PKG_DIR="$(cd "${SCRIPT_DIR}/.." 2>/dev/null && pwd || true)"
+APPDEST="${TRIM_APPDEST:-${SCRIPT_PKG_DIR}}"
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APPNAME}/var}"
 PRIV_FILE="${APPDEST}/config/privilege"
+EDITION_FILE="${APPDEST}/server/edition"
 
-privilege_value() {
-  [ -f "${PRIV_FILE}" ] || return 0
-  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${PRIV_FILE}" 2>/dev/null | head -n 1
+privilege_value_from() {
+  local file="$1"
+  [ -f "${file}" ] || return 0
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${file}" 2>/dev/null | head -n 1
 }
 
-RUN_USER="${TRIM_USERNAME:-$(privilege_value username)}"
-[ -n "${RUN_USER}" ] || RUN_USER="opmanager"
-RUN_GROUP="${TRIM_GROUPNAME:-$(privilege_value groupname)}"
-[ -n "${RUN_GROUP}" ] || RUN_GROUP="${RUN_USER}"
+edition_value() {
+  if [ -f "${EDITION_FILE}" ]; then
+    tr -d ' \r\n\t' < "${EDITION_FILE}" 2>/dev/null | head -c 32
+    return 0
+  fi
+  local v
+  v="$(privilege_value_from "${PRIV_FILE}" run-as)"
+  [ -n "${v}" ] || v="$(privilege_value_from "${SCRIPT_PKG_DIR}/config/privilege" run-as)"
+  printf '%s' "${v}"
+}
+
+write_privilege_file() {
+  local file="$1"
+  local edition="$2"
+  mkdir -p "$(dirname "${file}")" 2>/dev/null || true
+  if [ "${edition}" = "root" ]; then
+    cat > "${file}" 2>/dev/null <<'EOF'
+{
+  "defaults": {
+    "run-as": "root"
+  }
+}
+EOF
+  else
+    cat > "${file}" 2>/dev/null <<'EOF'
+{
+  "defaults": {
+    "run-as": "package"
+  },
+  "username": "opmanager",
+  "groupname": "opmanager"
+}
+EOF
+  fi
+  chmod 644 "${file}" 2>/dev/null || true
+}
+
+sync_privilege() {
+  local edition="$1"
+  write_privilege_file "${PRIV_FILE}" "${edition}"
+  # fnOS 实际包元数据在 /var/apps/<app>/config/privilege；APPDEST 可能在 /vol2/@appcenter/<app>。
+  if [ -n "${SCRIPT_PKG_DIR}" ] && [ "${SCRIPT_PKG_DIR}" != "${APPDEST}" ]; then
+    write_privilege_file "${SCRIPT_PKG_DIR}/config/privilege" "${edition}"
+  fi
+}
+
+EDITION="$(edition_value)"
+case "${EDITION}" in
+  root|package) ;;
+  *) EDITION="package" ;;
+esac
+sync_privilege "${EDITION}"
+
+RUN_USER="${TRIM_USERNAME:-opmanager}"
+RUN_GROUP="${TRIM_GROUPNAME:-${RUN_USER}}"
 
 mkdir -p "${DATA_DIR}/logs" 2>/dev/null || true
 chmod 755 "${DATA_DIR}" 2>/dev/null || true
 
 if [ ! -f "${DATA_DIR}/device.env" ]; then
   if [ -f "${APPDEST}/server/device.env.example" ]; then
-    cp "${APPDEST}/server/device.env.example" "${DATA_DIR}/device.env"
+    cp "${APPDEST}/server/device.env.example" "${DATA_DIR}/device.env" 2>/dev/null || true
   fi
 fi
 
 [ -f "${DATA_DIR}/device.env" ] && chmod 600 "${DATA_DIR}/device.env" 2>/dev/null || true
 
-if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && id "${RUN_USER}" >/dev/null 2>&1; then
+if [ "${EDITION}" = "package" ] && [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && id "${RUN_USER}" >/dev/null 2>&1; then
   chown -R "${RUN_USER}:${RUN_GROUP}" "${DATA_DIR}" 2>/dev/null \
     || chown -R "${RUN_USER}" "${DATA_DIR}" 2>/dev/null || true
   [ -f "${DATA_DIR}/device.env" ] && chmod 600 "${DATA_DIR}/device.env" 2>/dev/null || true

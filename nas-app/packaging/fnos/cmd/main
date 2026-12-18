@@ -16,6 +16,7 @@ PID_FILE="${DATA_DIR}/app.pid"
 LOG_FILE="${LOG_DIR}/server.log"
 ERR_FILE="${LOG_DIR}/server.err.log"
 PRIV_FILE="${APPDEST}/config/privilege"
+EDITION_FILE="${APPDEST}/server/edition"
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
 privilege_value() {
@@ -23,19 +24,26 @@ privilege_value() {
   sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${PRIV_FILE}" 2>/dev/null | head -n 1
 }
 
+edition_value() {
+  # 以构建时写入的 server/edition 为准，避免旧版 config/privilege 被升级保留后误用 root。
+  if [ -f "${EDITION_FILE}" ]; then
+    tr -d ' \r\n\t' < "${EDITION_FILE}" 2>/dev/null | head -c 32
+    return 0
+  fi
+  privilege_value run-as
+}
+
 is_root_edition() {
-  [ -f "${PRIV_FILE}" ] && grep -Eq '"run-as"[[:space:]]*:[[:space:]]*"root"' "${PRIV_FILE}" 2>/dev/null
+  [ "$(edition_value)" = "root" ]
 }
 
 is_package_edition() {
-  [ -f "${PRIV_FILE}" ] && grep -Eq '"run-as"[[:space:]]*:[[:space:]]*"package"' "${PRIV_FILE}" 2>/dev/null
+  [ "$(edition_value)" = "package" ]
 }
 
-# 标准版专用运行用户：优先取 fnOS 注入变量，其次读取 config/privilege，兜底 opmanager。
-RUN_USER="${TRIM_USERNAME:-$(privilege_value username)}"
-[ -n "${RUN_USER}" ] || RUN_USER="opmanager"
-RUN_GROUP="${TRIM_GROUPNAME:-$(privilege_value groupname)}"
-[ -n "${RUN_GROUP}" ] || RUN_GROUP="${RUN_USER}"
+# 标准版专用运行用户：优先取 fnOS 注入变量，其次固定专用用户 opmanager。
+RUN_USER="${TRIM_USERNAME:-opmanager}"
+RUN_GROUP="${TRIM_GROUPNAME:-${RUN_USER}}"
 
 is_root() {
   [ "$(id -u 2>/dev/null || echo 1)" = "0" ]
@@ -76,6 +84,10 @@ is_running() {
 
 # 前台运行服务（由 __spawn 后台化；exec 后 Python 替换 shell，PID 不变）。
 exec_server() {
+  if is_package_edition && is_root; then
+    echo "错误：标准版禁止以 root 身份运行 Web/API 服务，请使用专用用户 ${RUN_USER}。" >&2
+    exit 1
+  fi
   local py
   py="$(find_python)"
   if [ -z "${py}" ]; then
@@ -110,6 +122,10 @@ exec_server() {
 
 # 以当前身份后台拉起服务并记录真实 Python PID。
 spawn_server() {
+  if is_package_edition && is_root; then
+    echo "错误：标准版禁止以 root 身份拉起服务，拒绝启动。" >> "${ERR_FILE}"
+    return 1
+  fi
   mkdir -p "${DATA_DIR}" "${LOG_DIR}" 2>/dev/null || true
 
   nohup "${SELF}" __serve >>"${LOG_FILE}" 2>>"${ERR_FILE}" &

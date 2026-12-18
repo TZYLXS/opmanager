@@ -114,6 +114,36 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .alert.ok { border-color: #166534; background: #052e16; color: #bbf7d0; }
 .hidden { display: none; }
 
+body.auth-locked .topbar,
+body.auth-locked .tabs,
+body.auth-locked .content { display: none; }
+.auth-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(7, 11, 17, 0.92);
+}
+.auth-card {
+  width: min(420px, 100%); padding: 24px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 16px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+}
+.auth-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.auth-brand-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.auth-field { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; }
+.auth-field input { width: 100%; }
+.auth-hint { margin: 2px 0 4px; line-height: 1.6; }
+.auth-card .btn.primary { width: 100%; padding: 10px 14px; }
+.auth-card .alert { margin-bottom: 12px; }
+.auth-dialog {
+  width: min(420px, calc(100% - 24px)); padding: 20px;
+  color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 14px;
+}
+.auth-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+.auth-dialog .form-stack { gap: 10px; }
+.auth-dialog-actions { margin: 4px 0 0; }
+.auth-dialog .alert { margin-bottom: 0; }
+
 .card-grid {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: clamp(10px, 1.5vw, 14px); margin-bottom: 16px;

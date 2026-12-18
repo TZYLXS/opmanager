@@ -25,6 +25,27 @@ WEB_DIR = ROOT_DIR / "web"
 CONFIG_PATH = _env_path("RM_CONFIG_PATH", DATA_DIR / "config.json")
 DEVICE_ENV_PATH = DATA_DIR / "device.env"
 EXAMPLE_CONFIG_PATH = ROOT_DIR / "config.example.json"
+EDITION_FILE = ROOT_DIR / "edition"
+PRIVILEGE_FILE = ROOT_DIR.parent / "config" / "privilege"
+
+
+def installed_edition() -> str:
+    """返回安装包运行版本类型：package（专用用户）/ root（兼容版）/ 空（本地源码开发）。"""
+    try:
+        value = EDITION_FILE.read_text(encoding="utf-8").strip().lower()
+        if value in {"package", "root"}:
+            return value
+    except OSError:
+        pass
+    try:
+        raw = json.loads(PRIVILEGE_FILE.read_text(encoding="utf-8"))
+        defaults = raw.get("defaults") if isinstance(raw, dict) else None
+        value = str((defaults or {}).get("run-as") or "").strip().lower()
+        if value in {"package", "root"}:
+            return value
+    except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+        pass
+    return ""
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "host": "127.0.0.1",
