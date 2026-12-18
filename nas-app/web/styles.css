@@ -72,6 +72,9 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .btn.danger { background: #7f1d1d; border-color: #b91c1c; }
 .btn.danger:hover { background: #b91c1c; }
 .btn:disabled { opacity: .55; cursor: wait; }
+a.btn { text-decoration: none; display: inline-block; }
+.ext-link { color: #7dd3fc; text-decoration: none; }
+.ext-link:hover { text-decoration: underline; }
 
 .badge {
   padding: 4px 10px; border-radius: 999px; font-size: 12px;

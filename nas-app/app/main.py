@@ -3029,6 +3029,8 @@ class Handler(BaseHTTPRequestHandler):
                 "simulated": bool(data.get("simulated")),
                 "model": dev.get("model"),
                 "firmware": dev.get("firmware"),
+                "vendor": dev.get("vendor"),
+                "lan_ip": dev.get("lan_ip"),
                 "cpu_usage_pct": system.get("cpu_usage_pct"),
                 "memory_usage_pct": memory.get("usage_pct"),
                 "memory_used": memory.get("used"),

@@ -490,6 +490,32 @@ function currentDevice() {
   return state.devices.find((d) => d.id === state.deviceId) || {};
 }
 
+function merlinAdminUrl(dev, fallbackName = "") {
+  if (!dev || typeof dev !== "object") return "";
+  const kind = [dev.vendor, dev.distro, dev.firmware, dev.name, fallbackName]
+    .filter(Boolean).join(" ").toLowerCase();
+  if (!/(merlin|asuswrt)/.test(kind)) return "";
+  const host = String(dev.lan_ip || "").trim();
+  if (!host || !/^[A-Za-z0-9.:-]+$/.test(host)) return "";
+  return `http://${host}/`;
+}
+
+function updateMerlinEntry() {
+  const btn = $("merlinEntryBtn");
+  if (!btn) return;
+  const d = data();
+  const url = d && !isAllMode() ? merlinAdminUrl(d.device, currentDevice().name) : "";
+  if (url) {
+    btn.href = url;
+    btn.title = `打开梅林管理页面：${url}`;
+    btn.classList.remove("hidden");
+  } else {
+    btn.classList.add("hidden");
+    btn.removeAttribute("href");
+    btn.removeAttribute("title");
+  }
+}
+
 function renderDeviceBadge() {
   const badge = $("modeBadge");
   const pollBtn = $("pollBtn");
@@ -561,6 +587,7 @@ function data() {
 
 function renderEmpty(message) {
   const msg = escapeHtml(message || "暂无数据，点击“立即巡检”。");
+  updateMerlinEntry();
   const cols = isAllMode() ? 10 : 9;
   $("overviewCards").innerHTML = `<div class="empty">${msg}</div>`;
   $("deviceInfo").innerHTML = `<div class="empty">${msg}</div>`;
@@ -622,6 +649,7 @@ function renderAggregate() {
   };
   $("aggregateBody").innerHTML = rows.map((d) => {
     const online = d.last_status === "online";
+    const merlinUrl = merlinAdminUrl(d);
     const statusClass = online ? "online" : (d.last_status === "error" || d.last_status === "offline" ? "offline" : "");
     const wanUp = ["connected", "up", "online"].includes(String(d.wan_status || "").trim().toLowerCase());
     const wan = d.wan_status
@@ -633,7 +661,8 @@ function renderAggregate() {
         : `<span class="signal-bad">Link Down</span>`);
     return `<tr>
       <td><button class="link-btn" data-device-id="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</button>
-        <div class="muted">${escapeHtml(d.gateway_ip || d.base_url || "-")}</div></td>
+        <div class="muted">${escapeHtml(d.gateway_ip || d.base_url || "-")}</div>
+        ${merlinUrl ? `<div><a class="ext-link" href="${escapeHtml(merlinUrl)}" target="_blank" rel="noopener noreferrer">打开梅林后台 ↗</a></div>` : ""}</td>
       <td><span class="status-dot"><span class="dot ${statusClass}"></span>${escapeHtml(statusMap[d.last_status] || d.last_status || "-")}</span></td>
       <td>${escapeHtml(d.model || "-")}<div class="muted">${escapeHtml(d.firmware || "-")}</div></td>
       <td>${fmtPct(d.cpu_usage_pct)}</td>
@@ -846,7 +875,12 @@ function renderOverview() {
     ["LAN IP", "lan_ip"],
     ["MAC", "mac"],
     ["运行时长", "uptime_sec", fmtUptime],
-  ]);
+  ]) + (() => {
+    const url = merlinAdminUrl(dev);
+    return url
+      ? `<div class="k">管理后台</div><div class="v"><a class="ext-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">打开梅林后台 ↗</a></div>`
+      : "";
+  })();
 
   $("systemInfo").innerHTML = kv(sys, [
     ["CPU 使用率", "cpu_usage_pct", (v, o) => escapeHtml(
@@ -1424,6 +1458,7 @@ async function loadBackups() {
 
 function renderAll() {
   renderDeviceBadge();
+  updateMerlinEntry();
   updateWifiBatchVisibility();
   document.body.classList.toggle("all-mode", isAllMode());
   if (isAllMode()) {
