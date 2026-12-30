@@ -699,12 +699,6 @@ function renderAllModePlaceholders() {
   $("portsCount").textContent = "";
   $("portsBody").innerHTML = `<tr><td colspan="9" class="empty">${msg}</td></tr>`;
   $("wifiView").innerHTML = `<div class="empty">${msg}</div>`;
-  const meshView = $("meshView");
-  if (meshView) meshView.innerHTML = `<div class="empty">${msg}</div>`;
-  const meshSummary = $("meshSummary");
-  if (meshSummary) meshSummary.innerHTML = "";
-  const meshStandard = $("meshStandard");
-  if (meshStandard) meshStandard.textContent = "";
 }
 
 const WIFI_CHANNELS = {
@@ -1148,6 +1142,175 @@ function renderWifi() {
     </div>`).join("");
 }
 
+function meshIdentityAddrs(d) {
+  const addrs = new Set();
+  const add = (v) => { const s = String(v || "").trim(); if (s) addrs.add(s); };
+  add(d.gateway_ip);
+  add(d.lan_ip);
+  if (d.base_url) {
+    add(d.base_url);
+    try { add(new URL(String(d.base_url)).hostname); } catch { /* ignore invalid URL */ }
+  }
+  return addrs;
+}
+
+function renderMeshAll(standardEl, summaryEl, viewEl, hintEl) {
+  const ov = state.overview || {};
+  const devices = Array.isArray(ov.devices) ? ov.devices.filter((d) => d && typeof d === "object") : [];
+  standardEl.textContent = "全网设备拓扑";
+  if (!devices.length) {
+    summaryEl.innerHTML = "";
+    viewEl.innerHTML = `<div class="empty">暂无路由器设备，请在“接入”菜单添加设备</div>`;
+    if (hintEl) hintEl.textContent = "";
+    return;
+  }
+  const byId = new Map(devices.map((d) => [String(d.id || ""), d]));
+  const addrToId = new Map();
+  devices.forEach((d) => {
+    const id = String(d.id || "");
+    meshIdentityAddrs(d).forEach((addr) => { if (!addrToId.has(addr)) addrToId.set(addr, id); });
+  });
+  const parentOf = new Map();
+  devices.forEach((d) => {
+    const id = String(d.id || "");
+    let parent = String(d.wan_upstream_id || "").trim();
+    if (!parent || parent === id || !byId.has(parent)) {
+      parent = "";
+      const gw = String(d.wan_gateway || "").trim();
+      if (gw && addrToId.has(gw) && addrToId.get(gw) !== id) parent = addrToId.get(gw);
+    }
+    if (parent && parent !== id) parentOf.set(id, parent);
+  });
+  devices.forEach((d) => {
+    const id = String(d.id || "");
+    if (!parentOf.has(id)) return;
+    const seen = new Set([id]);
+    let cur = parentOf.get(id);
+    while (cur) {
+      if (seen.has(cur)) { parentOf.delete(id); break; }
+      seen.add(cur);
+      cur = parentOf.get(cur);
+    }
+  });
+  const childrenOf = new Map();
+  devices.forEach((d) => {
+    const id = String(d.id || "");
+    const pid = parentOf.get(id);
+    if (pid && byId.has(pid)) {
+      if (!childrenOf.has(pid)) childrenOf.set(pid, []);
+      childrenOf.get(pid).push(d);
+    }
+  });
+  const roots = devices.filter((d) => !parentOf.has(String(d.id || "")));
+  const onlineCount = devices.filter((d) => d.last_status === "online").length;
+  const qmeshAgents = devices.flatMap((d) => (Array.isArray(d.mesh_agents) ? d.mesh_agents : []));
+  summaryEl.innerHTML = [
+    `<span class="chip">纳管设备 <b>${devices.length}</b></span>`,
+    `<span class="chip">在线 <b>${onlineCount} / ${devices.length}</b></span>`,
+    `<span class="chip">上联关系 <b>${devices.length - roots.length}</b></span>`,
+    `<span class="chip">Q-Mesh 子节点 <b>${qmeshAgents.length}</b></span>`,
+  ].join("");
+
+  const statusMap = {
+    online: "在线",
+    error: "采集失败",
+    never_polled: "未采集",
+    disabled: "已停用",
+    offline: "离线",
+  };
+  const statusText = (d) => statusMap[d.last_status] || d.last_status || "未采集";
+  const roleBadge = (d) => {
+    if (d.last_status !== "online") {
+      return `<span class="topo-role offline">${escapeHtml(statusText(d))} · 无最新上联数据</span>`;
+    }
+    const role = String(d.wan_role || "").trim();
+    if (role === "国王") return `<span class="topo-role king">国王 · 网络根节点</span>`;
+    if (role === "士兵") return `<span class="topo-role soldier">士兵 · 下联子路由</span>`;
+    if (role === "战车") return `<span class="topo-role chariot">战车 · 二级下联路由</span>`;
+    return `<span class="topo-role">在线 · 未识别层级</span>`;
+  };
+  const deviceCard = (d) => {
+    const id = String(d.id || "");
+    const online = d.last_status === "online";
+    const dotCls = online ? "online" : (d.last_status === "error" || d.last_status === "offline" ? "offline" : "");
+    const addr = d.lan_ip
+      ? `LAN ${d.lan_ip}`
+      : (d.gateway_ip || d.base_url || "-");
+    const gw = String(d.wan_gateway || "").trim();
+    const upName = String(d.wan_upstream_name || "").trim();
+    const upManaged = parentOf.has(id);
+    const linkText = gw
+      ? (upManaged ? `WAN 上联 ${gw}${upName ? ` → ${upName}` : ""}` : `WAN 上联 ${gw}（未纳管 / 上游网络）`)
+      : "";
+    const name = String(d.name || id);
+    const model = String(d.model || d.firmware || "").trim();
+    const showModel = model && model !== "-" && !name.toLowerCase().includes(model.toLowerCase());
+    const roleText = String(d.wan_role || "").trim();
+    const note = String(d.wan_role_note || "").trim();
+    const showNote = note && note !== "-" && note !== roleText && note !== "国王";
+    return `<div class="topo-card ${online ? "" : "offline"}">
+      <div class="topo-card-head">
+        <span class="status-dot"><span class="dot ${dotCls}"></span>${escapeHtml(statusText(d))}</span>
+        ${roleBadge(d)}
+      </div>
+      <div class="topo-card-title">
+        <button type="button" class="link-btn topo-device-link" data-mesh-device-id="${escapeHtml(id)}">${escapeHtml(name)}</button>
+        ${showModel ? `<span class="muted">${escapeHtml(model)}</span>` : ""}
+      </div>
+      <div class="topo-card-meta">
+        <span>${escapeHtml(addr)}</span>
+        ${linkText ? `<span>${escapeHtml(linkText)}</span>` : ""}
+        ${online && d.clients_online !== undefined ? `<span>在线终端 ${escapeHtml(d.clients_online)}</span>` : ""}
+        ${online && d.cpu_usage_pct !== undefined ? `<span>CPU ${escapeHtml(fmtPct(d.cpu_usage_pct))}</span>` : ""}
+      </div>
+      ${showNote ? `<div class="topo-card-note">${escapeHtml(note)}</div>` : ""}
+      ${d.error ? `<div class="topo-card-error">${escapeHtml(d.error)}</div>` : ""}
+    </div>`;
+  };
+  const agentCard = (a, parentName) => {
+    const st = String(a.status || "online");
+    const online = st.toLowerCase() === "online";
+    return `<div class="topo-agent ${online ? "" : "offline"}">
+      <div class="topo-agent-head">
+        <span class="topo-agent-name">${escapeHtml(a.name || a.model || a.id || "Mesh 子节点")}</span>
+        <span class="topo-role qmesh">Q-Mesh 子节点 · ${online ? "在线" : escapeHtml(st)}</span>
+      </div>
+      <div class="topo-card-meta">
+        <span>${escapeHtml(a.model || "-")}</span>
+        <span>IP ${escapeHtml(a.ip || "-")}</span>
+        ${a.backhaul ? `<span>回程 ${escapeHtml(a.backhaul)}</span>` : ""}
+        ${a.rssi_dbm !== null && a.rssi_dbm !== undefined ? `<span class="${signalClass(a.rssi_dbm)}">信号 ${escapeHtml(a.rssi_dbm)} dBm</span>` : ""}
+        ${a.clients !== undefined ? `<span>终端 ${escapeHtml(a.clients)}</span>` : ""}
+        <span class="muted">挂在 ${escapeHtml(parentName || "-")} 下</span>
+      </div>
+    </div>`;
+  };
+  const renderBranch = (d, ancestors) => {
+    const id = String(d.id || "");
+    const kids = (childrenOf.get(id) || []).filter((k) => !ancestors.has(String(k.id || "")));
+    const agents = Array.isArray(d.mesh_agents) ? d.mesh_agents : [];
+    if (!kids.length && !agents.length) return `<div class="topo-node">${deviceCard(d)}</div>`;
+    const nextAnc = new Set(ancestors);
+    nextAnc.add(id);
+    return `<div class="topo-node has-children">
+      ${deviceCard(d)}
+      <div class="topo-children">
+        ${kids.map((k) => `<div class="topo-branch"><div class="topo-edge">WAN 下联</div>${renderBranch(k, nextAnc)}</div>`).join("")}
+        ${agents.map((a) => `<div class="topo-branch"><div class="topo-edge qmesh">Q-Mesh 回程</div><div class="topo-node">${agentCard(a, d.name)}</div></div>`).join("")}
+      </div>
+    </div>`;
+  };
+  const groups = roots.map((r) => {
+    const id = String(r.id || "");
+    const hasChildren = (childrenOf.get(id) || []).length > 0 || (Array.isArray(r.mesh_agents) && r.mesh_agents.length > 0);
+    return `<div class="topo-group ${hasChildren ? "wide" : ""}">${renderBranch(r, new Set())}</div>`;
+  }).join("");
+  viewEl.innerHTML = `<div class="topo-forest">${groups}</div>`;
+  if (hintEl) {
+    hintEl.textContent = "总览模式直接按管理端采集到的 WAN 上联网关与 Q-Mesh 子节点绘制设备关系；点击设备名称可切换到该设备详情。离线或未上报 WAN 的设备没有上级关系时单独显示。";
+  }
+}
+
 function renderMesh() {
   const standardEl = $("meshStandard");
   const summaryEl = $("meshSummary");
@@ -1155,9 +1318,7 @@ function renderMesh() {
   const hintEl = $("meshHint");
   if (!standardEl || !summaryEl || !viewEl) return;
   if (isAllMode()) {
-    standardEl.textContent = "";
-    summaryEl.innerHTML = "";
-    viewEl.innerHTML = `<div class="empty">总览模式下请先在顶部下拉菜单选择一台路由器</div>`;
+    renderMeshAll(standardEl, summaryEl, viewEl, hintEl);
     return;
   }
   const d = data();
@@ -1542,6 +1703,7 @@ function renderAll() {
     renderAggregate();
     renderAllModePlaceholders();
     renderClients();
+    renderMesh();
     return;
   }
   $("aggregatePanel").classList.add("hidden");
@@ -2701,6 +2863,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     const btn = e.target.closest("button[data-device-id]");
     if (!btn) return;
     await switchToDevice(btn.dataset.deviceId);
+  });
+  $("meshView").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-mesh-device-id]");
+    if (!btn) return;
+    await switchToDevice(btn.dataset.meshDeviceId);
   });
   $("pollBtn").addEventListener("click", () => pollNow(false));
   $("refreshEvents").addEventListener("click", () => loadEvents().catch((e) => showAlert(e.message)));

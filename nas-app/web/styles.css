@@ -55,6 +55,34 @@ code { background: #0b0f14; padding: 1px 6px; border-radius: 5px; color: #9ad; w
 .mesh-grid .node-name { font-weight: 700; margin-bottom: 8px; overflow-wrap: anywhere; }
 .mesh-grid .node-meta { color: var(--muted); font-size: 12px; display: grid; gap: 3px; }
 .mesh-grid .node-meta span { overflow-wrap: anywhere; }
+.topo-forest { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-bottom: 12px; }
+.topo-group { min-width: 0; }
+.topo-group.wide { grid-column: 1 / -1; }
+.topo-node { min-width: 0; }
+.topo-card { background: linear-gradient(180deg, rgba(35, 49, 66, .92), rgba(27, 38, 51, .92)); border: 1px solid var(--border); border-radius: 12px; padding: 14px; min-width: 0; }
+.topo-card.offline { opacity: .78; border-style: dashed; }
+.topo-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-bottom: 8px; }
+.topo-role { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: #152131; color: #9ec5ff; font-size: 11px; white-space: nowrap; }
+.topo-role.king { color: #fde68a; border-color: #785b16; background: rgba(120, 91, 22, .18); }
+.topo-role.soldier { color: #bfdbfe; border-color: #1e40af; background: rgba(30, 64, 175, .22); }
+.topo-role.chariot { color: #c4b5fd; border-color: #5b21b6; background: rgba(91, 33, 182, .2); }
+.topo-role.qmesh { color: #a7f3d0; border-color: #065f46; background: rgba(6, 95, 70, .22); }
+.topo-role.offline { color: var(--muted); }
+.topo-card-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 8px; }
+.topo-device-link { font-size: 15px; font-weight: 700; }
+.topo-card-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: 12px; }
+.topo-card-meta span { overflow-wrap: anywhere; }
+.topo-card-note { margin-top: 7px; color: #9fb3c8; font-size: 12px; overflow-wrap: anywhere; }
+.topo-card-error { margin-top: 6px; color: #fca5a5; font-size: 12px; overflow-wrap: anywhere; }
+.topo-children { margin: 10px 0 0 18px; padding-left: 18px; border-left: 1px dashed #3a4b60; display: grid; gap: 10px; }
+.topo-branch { position: relative; min-width: 0; }
+.topo-branch::before { content: ""; position: absolute; left: -18px; top: 22px; width: 16px; border-top: 1px solid #3a4b60; }
+.topo-edge { display: inline-block; margin-bottom: 6px; padding: 1px 7px; border-radius: 999px; background: #15202e; border: 1px solid var(--border); color: var(--muted); font-size: 11px; }
+.topo-edge.qmesh { color: #86efac; border-color: #166534; }
+.topo-agent { background: rgba(21, 33, 47, .85); border: 1px solid #29405a; border-radius: 10px; padding: 12px; min-width: 0; }
+.topo-agent.offline { opacity: .75; border-style: dashed; }
+.topo-agent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 6px; }
+.topo-agent-name { font-weight: 600; overflow-wrap: anywhere; }
 .top-actions {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   justify-content: flex-end; min-width: 0; flex: 1 1 auto;

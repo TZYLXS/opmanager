@@ -3372,6 +3372,24 @@ class Handler(BaseHTTPRequestHandler):
             dev = data.get("device") or {}
             wan = data.get("wan") or {}
             topo_wan = (((enrich_wan_topology(device_id, snap) or {}).get("data") or {}).get("wan") or {})
+            wan_gateway = str(topo_wan.get("gateway") or wan.get("gateway") or "").strip()
+            upstream = _find_upstream_device(device_id, wan_gateway, devices)
+            mesh = data.get("mesh") if isinstance(data.get("mesh"), dict) else {}
+            mesh_agents: list[dict] = []
+            for agent in mesh.get("agents") or []:
+                if not isinstance(agent, dict):
+                    continue
+                mesh_agents.append({
+                    "id": agent.get("id"),
+                    "name": agent.get("name"),
+                    "model": agent.get("model"),
+                    "ip": agent.get("ip"),
+                    "status": agent.get("status"),
+                    "backhaul": agent.get("backhaul"),
+                    "rssi_dbm": agent.get("rssi_dbm"),
+                    "clients": agent.get("clients"),
+                    "uptime_sec": agent.get("uptime_sec"),
+                })
             clients = data.get("clients", []) or []
             ppe = (data.get("hnat") or {}).get("ppe") or []
             online = data.get("online", True) is not False
@@ -3404,8 +3422,16 @@ class Handler(BaseHTTPRequestHandler):
                 "clients_total": len(clients),
                 "wan_status": wan.get("status"),
                 "wan_internet": wan.get("internet"),
+                "wan_gateway": wan_gateway,
+                "wan_upstream_id": str((upstream or {}).get("id") or ""),
+                "wan_upstream_name": (topo_wan.get("upstream_name") or _device_display_name(upstream)) if upstream else "",
+                "wan_king_name": topo_wan.get("king_name") or "",
+                "wan_king_ip": topo_wan.get("king_ip") or "",
                 "wan_role": topo_wan.get("role_label") or "",
                 "wan_role_note": topo_wan.get("role_note") or "",
+                "mesh_supported": bool(mesh.get("supported")),
+                "mesh_standard": mesh.get("standard") or "",
+                "mesh_agents": mesh_agents,
                 "ppe": ppe_items,
             })
             if online:
