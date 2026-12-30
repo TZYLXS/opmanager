@@ -449,10 +449,12 @@
 
   function openUploadPanel() {
     closeDrawer();
-    var panel = document.getElementById("storeUploadPanel");
-    if (panel) {
-      panel.open = true;
-      panel.scrollIntoView({behavior:"smooth", block:"center"});
+    var dialog = document.getElementById("storeUploadDialog");
+    if (dialog) {
+      if (!dialog.open) {
+        if (typeof dialog.showModal === "function") dialog.showModal();
+        else dialog.setAttribute("open", "");
+      }
       var fileInput = document.getElementById("packageFile");
       if (fileInput) fileInput.focus({preventScroll:true});
     }
@@ -805,6 +807,22 @@
   }
   var uploadBtn = document.getElementById("storeUploadBtn");
   if (uploadBtn) uploadBtn.addEventListener("click", openUploadPanel);
+  var uploadDialog = document.getElementById("storeUploadDialog");
+  var uploadClose = document.getElementById("storeUploadClose");
+  if (uploadClose && uploadDialog) {
+    uploadClose.addEventListener("click", function () {
+      if (typeof uploadDialog.close === "function") uploadDialog.close();
+      else uploadDialog.removeAttribute("open");
+    });
+  }
+  if (uploadDialog) {
+    uploadDialog.addEventListener("click", function (ev) {
+      if (ev.target === uploadDialog) {
+        if (typeof uploadDialog.close === "function") uploadDialog.close();
+        else uploadDialog.removeAttribute("open");
+      }
+    });
+  }
   root.querySelectorAll("[data-store-open-upload]").forEach(function (el) {
     el.addEventListener("click", openUploadPanel);
   });

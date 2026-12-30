@@ -18,6 +18,13 @@ body.store-tab .content{max-width:1540px}
 .store-view .store-upload-panel[open] summary{margin-bottom:12px}
 .store-view .store-upload-panel .check-list{margin:8px 0}
 .store-view .store-upload-panel .code-block{max-height:220px;overflow:auto;margin:8px 0 0}
+.store-view .store-upload-dialog{width:min(640px,92vw);max-height:86vh;overflow:auto;margin:auto;padding:16px 18px;border:1px solid var(--border);border-radius:14px;background:rgb(17,27,40);color:#e3eefb;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+.store-view .store-upload-dialog::backdrop{background:rgba(2,7,14,.72);backdrop-filter:blur(2px)}
+.store-view .store-upload-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.store-view .store-upload-head strong{font-size:13px;color:#e3eefb}
+.store-view .store-upload-dialog .form-row{margin-bottom:10px}
+.store-view .store-upload-dialog .check-list{margin:8px 0;max-height:220px;overflow:auto}
+.store-view .store-upload-dialog .code-block{max-height:200px;overflow:auto;margin:8px 0 0;white-space:pre-wrap;word-break:break-all}
 .store-view .store-device-list{display:flex;flex-direction:column;gap:7px;margin-top:7px}
 .store-view .store-device-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:rgba(9,18,29,.45);font-size:12px}
 .store-view .store-device-row .dev-meta{min-width:0;display:flex;flex-direction:column;gap:2px}

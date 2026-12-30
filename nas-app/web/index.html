@@ -581,8 +581,11 @@
               </div>
             </div>
 
-            <details class="panel store-upload-panel" id="storeUploadPanel">
-              <summary>批量下发安装包（.ipk / .apk / .opk）</summary>
+            <dialog class="store-upload-dialog" id="storeUploadDialog" aria-label="批量下发安装包">
+              <div class="store-upload-head">
+                <strong>批量下发安装包（.ipk / .apk / .opk）</strong>
+                <button class="icon-btn" type="button" id="storeUploadClose" aria-label="关闭上传安装包"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+              </div>
               <div class="form-row">
                 <label>选择安装包（.ipk / .apk / .opk）
                   <input id="packageFile" type="file" accept=".ipk,.apk,.opk,.IPK,.APK,.OPK">
@@ -598,7 +601,7 @@
               </div>
               <pre id="packageInstallResult" class="code-block">尚未下发安装包。</pre>
               <p class="muted">通过路由器插件上传安装包并调用 opkg / apk 安装，插件写操作需开启；单台或多台均可下发，逐台返回结果。</p>
-            </details>
+            </dialog>
           </div>
         </div>
 
