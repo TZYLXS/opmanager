@@ -41,7 +41,7 @@
       <img class="logo" src="/icon.png" alt="QWRT管理器">
       <div class="brand-text">
         <h1>QWRT管理器</h1>
-        <span class="sub">OpenWRT / QWRT 路由器管理 · 飞牛 NAS</span>
+        <span class="sub">OpenWRT / QWRT 路由器管理 · 飞牛 NAS <span class="brand-version" id="brandVersion" title="管理端当前版本">v1.9</span></span>
       </div>
     </div>
     <div class="top-actions">
@@ -59,6 +59,7 @@
     <button class="tab active" data-tab="overview">总览</button>
     <button class="tab" data-tab="ports">网口与流量</button>
     <button class="tab" data-tab="wifi">Wi-Fi 与操作</button>
+    <button class="tab" data-tab="mesh">Q-Mesh</button>
     <button class="tab" data-tab="network">WAN/LAN设置</button>
     <button class="tab" data-tab="apps">应用管理</button>
     <button class="tab" data-tab="clients">终端</button>
@@ -298,6 +299,18 @@
           勾选“双频合一”后统一写入 2.4G/5G 相同配置；梅林固件会同时写入 smart_connect_x 并启用 Smart Connect。
           设备需已注册并已一键下发 API Token；无 5G 射频的路由器会单独报告 5G 失败，不影响其 2.4G 下发。
         </p>
+      </div>
+    </section>
+
+    <section class="view" data-view="mesh">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Q-Mesh 组网</h2>
+          <span id="meshStandard" class="muted"></span>
+        </div>
+        <div id="meshSummary" class="mesh-summary"></div>
+        <div id="meshView" class="mesh-grid"></div>
+        <p id="meshHint" class="muted">Q-Mesh 节点信息来自路由器插件采集；单机或固件未启用 Q-Mesh 时仅显示本机节点。</p>
       </div>
     </section>
 
@@ -620,10 +633,28 @@
               <div class="store-device-list" id="storeDetailDeviceList"></div>
             </div>
             <div class="drawer-actions">
-              <button class="btn primary" type="button" id="storeDetailAction">上传安装包安装</button>
-              <button class="btn" type="button" id="storeDetailCancel">关闭</button>
+              <button class="btn primary" type="button" id="storeDetailAction">安装</button>
+              <button class="btn" type="button" id="storeDetailCancel">卸载</button>
             </div>
-            <span class="drawer-note">已安装状态来自管理端实时读取的局域网设备插件应用列表；卸载会真实调用路由器插件卸载接口。</span>
+            <div class="store-device-panel hidden" id="storeInstallPanel">
+              <div class="store-panel-head"><span>选择要自动安装的设备</span><span class="muted" id="storeInstallHint"></span></div>
+              <div class="store-check-list" id="storeInstallDevices"></div>
+              <div class="store-panel-actions">
+                <button class="btn primary" type="button" id="storeInstallConfirm">一键安装到所选设备</button>
+                <button class="btn" type="button" id="storeInstallCancel">取消</button>
+              </div>
+              <pre class="code-block hidden" id="storeInstallResult"></pre>
+            </div>
+            <div class="store-device-panel hidden" id="storeUninstallPanel">
+              <div class="store-panel-head"><span>选择要卸载的设备</span><span class="muted" id="storeUninstallHint"></span></div>
+              <div class="store-check-list" id="storeUninstallDevices"></div>
+              <div class="store-panel-actions">
+                <button class="btn danger" type="button" id="storeUninstallConfirm">确认卸载所选设备</button>
+                <button class="btn" type="button" id="storeUninstallCancel">取消</button>
+              </div>
+              <pre class="code-block hidden" id="storeUninstallResult"></pre>
+            </div>
+            <span class="drawer-note">安装会按设备固件版本与架构自动匹配 OpenWRT 软件源安装包并下发；卸载会真实调用路由器插件卸载接口。</span>
           </div>
         </aside>
       </div>

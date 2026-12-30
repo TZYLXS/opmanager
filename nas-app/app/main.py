@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import gzip
 import hashlib
 import inspect
 import ipaddress
@@ -15,12 +16,14 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from . import __version__
 from .auth import (
@@ -286,6 +289,197 @@ STATIC_FILES = {
     "/icon.png": ("icon.png", "image/png"),
     "/qrcode.js": ("qrcode.js", "application/javascript; charset=utf-8"),
 }
+
+# ---------- 应用商店自动安装：按设备固件版本/架构解析并下载 OpenWRT 软件源包 ----------
+STORE_INDEX_CACHE: dict[tuple[str, str, str, str], tuple[float, dict | None]] = {}
+STORE_INDEX_LOCK = threading.Lock()
+STORE_INDEX_TTL_SEC = 600
+STORE_INDEX_MISS_TTL_SEC = 60
+STORE_HTTP_TIMEOUT = 12.0
+STORE_PACKAGE_MAX_BYTES = 32 * 1024 * 1024
+STORE_MIRROR_TEMPLATES = (
+    "https://mirrors.tuna.tsinghua.edu.cn/openwrt/releases/{release}",
+    "https://mirrors.pku.edu.cn/openwrt/releases/{release}",
+    "https://downloads.openwrt.org/releases/{release}",
+)
+STORE_DEFAULT_FEEDS = ("packages", "luci", "base", "routing", "telephony", "video", "freifunk")
+STORE_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,127}$")
+
+
+def _store_http_get(url: str, timeout: float = STORE_HTTP_TIMEOUT, max_bytes: int | None = None) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "opmanager-nas/2.0 (store-install)",
+            "Accept": "*/*",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read((max_bytes + 1) if max_bytes else -1)
+    if max_bytes and len(data) > max_bytes:
+        raise ValueError(f"下载内容超过大小限制（{max_bytes} 字节）")
+    return data
+
+
+def _parse_opkg_index(raw: bytes) -> dict[str, dict[str, str]]:
+    text = gzip.decompress(raw).decode("utf-8", "replace")
+    out: dict[str, dict[str, str]] = {}
+    cur: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            name = (cur.get("Package") or "").strip()
+            if name:
+                out[name] = cur
+            cur = {}
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        cur[key.strip()] = value.strip()
+    name = (cur.get("Package") or "").strip()
+    if name:
+        out[name] = cur
+    return out
+
+
+def _parse_apk_index(raw: bytes) -> dict[str, dict[str, str]]:
+    obj = json.loads(raw.decode("utf-8", "replace"))
+    pkgs = (obj or {}).get("packages") if isinstance(obj, dict) else {}
+    out: dict[str, dict[str, str]] = {}
+    if isinstance(pkgs, dict):
+        for name, value in pkgs.items():
+            if not isinstance(name, str):
+                continue
+            version = value if isinstance(value, str) else str((value or {}).get("version") or "") if isinstance(value, dict) else ""
+            if not version:
+                continue
+            out[name] = {
+                "Package": name,
+                "Version": version,
+                "Filename": f"{name}-{version}.apk",
+                "SHA256sum": "",
+                "Size": "0",
+            }
+    return out
+
+
+def _store_load_index(release: str, arch: str, feed: str, manager: str) -> dict | None:
+    key = (release, arch, feed, manager)
+    now = time.time()
+    with STORE_INDEX_LOCK:
+        cached = STORE_INDEX_CACHE.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+    if manager == "apk":
+        rel_path = f"packages/{arch}/{feed}/index.json"
+    else:
+        rel_path = f"packages/{arch}/{feed}/Packages.gz"
+    result: dict | None = None
+    last_error = ""
+    for template in STORE_MIRROR_TEMPLATES:
+        base = template.format(release=release)
+        url = f"{base}/{rel_path}"
+        try:
+            raw = _store_http_get(url, timeout=STORE_HTTP_TIMEOUT, max_bytes=24 * 1024 * 1024)
+            packages = _parse_apk_index(raw) if manager == "apk" else _parse_opkg_index(raw)
+            result = {
+                "release": release,
+                "arch": arch,
+                "feed": feed,
+                "manager": manager,
+                "base": base,
+                "packages": packages,
+            }
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_error = f"{url}: {exc}"
+    ttl = STORE_INDEX_TTL_SEC if result else STORE_INDEX_MISS_TTL_SEC
+    with STORE_INDEX_LOCK:
+        STORE_INDEX_CACHE[key] = (now + ttl, result)
+    if result is None and last_error:
+        logging.getLogger("opmanager").debug("store index fallback failed key=%s: %s", key, last_error)
+    return result
+
+
+def _store_resolve_package(
+    names: list[str],
+    feeds: list[str],
+    release: str,
+    arch: str,
+    manager: str,
+) -> dict:
+    errors: list[str] = []
+    for feed in feeds:
+        idx = _store_load_index(release, arch, feed, manager)
+        if not idx:
+            errors.append(f"{feed}: 无法读取软件源索引")
+            continue
+        packages = idx.get("packages") or {}
+        for wanted in names:
+            entry = packages.get(wanted)
+            if not entry:
+                continue
+            filename = os.path.basename(str(entry.get("Filename") or "").strip())
+            ext = os.path.splitext(filename)[1].lower()
+            if ext not in {".ipk", ".apk"} or not filename:
+                continue
+            safe_arch = quote(arch, safe="")
+            safe_feed = quote(feed, safe="")
+            safe_file = quote(filename, safe="")
+            url = f"{idx['base']}/packages/{safe_arch}/{safe_feed}/{safe_file}"
+            try:
+                size = int(str(entry.get("Size") or "0").strip() or "0")
+            except ValueError:
+                size = 0
+            return {
+                "name": wanted,
+                "version": str(entry.get("Version") or "").strip(),
+                "filename": filename,
+                "sha256": str(entry.get("SHA256sum") or entry.get("sha256sum") or "").strip().lower(),
+                "size": size,
+                "feed": feed,
+                "arch": arch,
+                "release": release,
+                "manager": manager,
+                "url": url,
+                "base": idx["base"],
+            }
+    detail = "；".join(errors[:2]) if errors else "软件源索引中不存在该包"
+    raise ValueError(
+        f"未在 OpenWrt {release} / {arch} 的软件源中找到 {names[0]}（已尝试 Feed：{', '.join(feeds[:6])}；{detail}）"
+    )
+
+
+def _store_download_package(pkg: dict) -> bytes:
+    data = _store_http_get(str(pkg["url"]), timeout=30.0, max_bytes=STORE_PACKAGE_MAX_BYTES)
+    if not data:
+        raise ValueError("下载到的安装包为空")
+    expected = str(pkg.get("sha256") or "").strip().lower()
+    if expected:
+        actual = hashlib.sha256(data).hexdigest().lower()
+        if actual != expected:
+            raise ValueError(f"安装包 SHA256 校验失败（期望 {expected[:12]}…，实际 {actual[:12]}…）")
+    return data
+
+
+def _store_device_release_arch(snap_data: dict) -> tuple[str, str]:
+    dev = (snap_data or {}).get("device") or {}
+    release = ""
+    for key in ("distro", "firmware", "revision", "os"):
+        text = str(dev.get(key) or "")
+        match = re.search(r"OpenWrt\D{0,8}(\d+\.\d+(?:\.\d+)?)", text, re.I)
+        if match:
+            release = match.group(1)
+            break
+    if not release:
+        for key in ("firmware", "distro", "revision"):
+            text = str(dev.get(key) or "")
+            match = re.search(r"(\d+\.\d+\.\d+)", text)
+            if match:
+                release = match.group(1)
+                break
+    arch = str(dev.get("arch") or "").strip()
+    return release, arch
 
 
 def default_device_id() -> str | None:
@@ -949,6 +1143,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/packages/install-batch":
             self._handle_package_install_batch(body)
+            return
+        if path == "/api/packages/store-install":
+            self._handle_package_store_install(body)
             return
         if path == "/api/packages/uninstall":
             self._handle_package_uninstall(body)
@@ -2006,6 +2203,164 @@ class Handler(BaseHTTPRequestHandler):
             "packages": all_packages,
             "devices": device_info,
             "device_errors": device_errors,
+        })
+
+    def _handle_package_store_install(self, body: dict) -> None:
+        body = body or {}
+        raw_name = str(body.get("name") or "").strip()
+        if not raw_name or not STORE_PACKAGE_NAME_RE.match(raw_name):
+            self._json(400, {"ok": False, "error": "应用包名不合法"})
+            return
+        names: list[str] = [raw_name]
+        raw_aliases = body.get("aliases")
+        if isinstance(raw_aliases, list):
+            for item in raw_aliases:
+                candidate = str(item or "").strip()
+                if candidate and STORE_PACKAGE_NAME_RE.match(candidate) and candidate not in names:
+                    names.append(candidate)
+        feeds: list[str] = []
+        raw_feed_tokens: list[str] = []
+        if body.get("feed"):
+            raw_feed_tokens.append(str(body.get("feed") or ""))
+        if body.get("feeds"):
+            raw_feed_tokens.extend(re.split(r"[;,\s]+", str(body.get("feeds") or "")))
+        for token in raw_feed_tokens:
+            token = token.strip()
+            if token and token in STORE_DEFAULT_FEEDS and token not in feeds:
+                feeds.append(token)
+        for token in STORE_DEFAULT_FEEDS:
+            if token not in feeds:
+                feeds.append(token)
+        wanted = body.get("device_ids")
+        ids = [str(i) for i in wanted if str(i)] if isinstance(wanted, list) else []
+        if not ids:
+            self._json(400, {"ok": False, "error": "请至少勾选一台路由器"})
+            return
+        wanted_set = set(ids)
+        devices = CONFIG.get("devices", [])
+        targets = [d for d in devices if str(d.get("id", "")) in wanted_set and d.get("enabled", True)]
+        if not targets:
+            self._json(400, {"ok": False, "error": "所选设备不存在或未启用"})
+            return
+        results: list[dict] = []
+        download_cache: dict[str, bytes] = {}
+        for device in targets:
+            device_id = str(device.get("id", ""))
+            entry: dict[str, object] = {
+                "device_id": device_id,
+                "name": device.get("name") or device_id,
+                "ok": False,
+            }
+            adapter = ADAPTERS.get(device_id)
+            if not adapter or not hasattr(adapter, "install_package"):
+                entry["error"] = "设备不存在、未启用或适配器不支持安装应用"
+                results.append(entry)
+                continue
+            snap = MONITOR.latest(device_id) or {}
+            snap_data = snap.get("data") if isinstance(snap, dict) else {}
+            if not isinstance(snap_data, dict) or not snap_data:
+                entry["error"] = "设备尚未采集到状态，请先点击“立即巡检”后重试"
+                results.append(entry)
+                continue
+            release, arch = _store_device_release_arch(snap_data)
+            if not release or not arch:
+                entry["error"] = "无法识别设备 OpenWrt 版本或 CPU 架构，无法自动匹配安装包"
+                results.append(entry)
+                continue
+            try:
+                live = adapter.list_packages() or {}
+            except AuthError as exc:
+                entry["error"] = str(exc)
+                results.append(entry)
+                continue
+            except AdapterError as exc:
+                entry["error"] = f"读取设备软件包管理器失败：{exc}"
+                results.append(entry)
+                continue
+            except Exception as exc:  # noqa: BLE001
+                entry["error"] = f"读取设备软件包管理器失败：{exc}"
+                results.append(entry)
+                continue
+            manager = str(live.get("manager") or live.get("package_manager") or "").strip().lower()
+            if manager not in {"opkg", "apk"}:
+                entry["error"] = (
+                    "梅林设备请通过软件中心或手动上传插件安装，不支持 OpenWRT 软件源自动安装"
+                    if manager == "merlin" else
+                    f"设备未提供可用的 opkg/apk 包管理器（当前：{manager or '未知'}）"
+                )
+                results.append(entry)
+                continue
+            installed_names = {
+                str(p.get("name") or "").strip()
+                for p in (live.get("packages") or [])
+                if isinstance(p, dict) and p.get("name")
+            }
+            already = next((n for n in names if n in installed_names), None)
+            if already:
+                entry.update({
+                    "ok": True,
+                    "result": {
+                        "already_installed": True,
+                        "installed": True,
+                        "package": already,
+                        "manager": manager,
+                        "output": f"{already} 已安装，无需重复安装",
+                    },
+                })
+                results.append(entry)
+                continue
+            try:
+                pkg_info = _store_resolve_package(names, feeds, release, arch, manager)
+                cache_key = str(pkg_info["url"])
+                data = download_cache.get(cache_key)
+                if data is None:
+                    data = _store_download_package(pkg_info)
+                    download_cache[cache_key] = data
+                MONITOR.pause(device_id)
+                try:
+                    res = adapter.install_package(str(pkg_info["filename"]), data)
+                finally:
+                    MONITOR.resume(device_id)
+                merged = dict(res) if isinstance(res, dict) else {"value": res}
+                merged.update({
+                    "package": pkg_info["name"],
+                    "version": pkg_info["version"],
+                    "feed": pkg_info["feed"],
+                    "release": release,
+                    "arch": arch,
+                    "filename": pkg_info["filename"],
+                    "manager": manager,
+                    "source_url": pkg_info["url"],
+                })
+                entry.update({"ok": True, "result": merged})
+            except AuthError as exc:
+                entry["error"] = str(exc)
+            except AdapterError as exc:
+                entry["error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                entry["error"] = str(exc)
+            results.append(entry)
+
+        success = sum(1 for r in results if r.get("ok"))
+        failed = len(results) - success
+        STORE.append("audit", {
+            "device_id": "*",
+            "action": "store_install_package",
+            "params": {
+                "name": raw_name,
+                "device_ids": [r["device_id"] for r in results],
+                "success": success,
+                "failed": failed,
+            },
+            "source": "web",
+            "status": "success" if results and failed == 0 else ("partial" if success else "failed"),
+        })
+        self._json(200, {
+            "ok": True,
+            "name": raw_name,
+            "results": results,
+            "success": success,
+            "failed": failed,
         })
 
     def _handle_package_uninstall(self, body: dict) -> None:

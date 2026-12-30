@@ -38,6 +38,12 @@
 
   var drawer = document.getElementById("storeDetailDrawer");
   var backdrop = document.getElementById("storeDrawerBackdrop");
+  var installPanel = document.getElementById("storeInstallPanel");
+  var uninstallPanel = document.getElementById("storeUninstallPanel");
+  var installList = document.getElementById("storeInstallDevices");
+  var uninstallList = document.getElementById("storeUninstallDevices");
+  var installResult = document.getElementById("storeInstallResult");
+  var uninstallResult = document.getElementById("storeUninstallResult");
   var grid = document.getElementById("storeGrid");
   var resultCount = document.getElementById("storeResultCount");
   var sectionTitle = document.getElementById("storeSectionTitle");
@@ -472,6 +478,181 @@
     }
   }
 
+  function hideInstallPanel() {
+    if (installPanel) installPanel.classList.add("hidden");
+  }
+  function hideUninstallPanel() {
+    if (uninstallPanel) uninstallPanel.classList.add("hidden");
+  }
+  function resetDevicePanels() {
+    hideInstallPanel();
+    hideUninstallPanel();
+    if (installResult) { installResult.classList.add("hidden"); installResult.textContent = ""; }
+    if (uninstallResult) { uninstallResult.classList.add("hidden"); uninstallResult.textContent = ""; }
+  }
+
+  function updateInstallSelectionHint() {
+    var hint = document.getElementById("storeInstallHint");
+    if (!hint || !installList) return;
+    var all = installList.querySelectorAll("input[data-store-install-device]");
+    var online = 0, checked = 0;
+    all.forEach(function (el) {
+      if (!el.disabled) { online++; if (el.checked) checked++; }
+    });
+    hint.textContent = online ? ("已选 " + checked + " / " + online + " 台在线设备") : "没有在线设备";
+    var confirmBtn = document.getElementById("storeInstallConfirm");
+    if (confirmBtn) confirmBtn.disabled = checked === 0;
+  }
+
+  function renderInstallPanel(app) {
+    if (!installPanel || !installList || !app) return;
+    hideUninstallPanel();
+    installPanel.classList.remove("hidden");
+    if (installResult) { installResult.classList.add("hidden"); installResult.textContent = ""; }
+    var devices = liveDevices && liveDevices.length ? liveDevices : (liveErrors || []);
+    if (!devices.length) {
+      installList.innerHTML = '<div class="muted">尚未读取到设备列表，请先点击右上角“刷新”读取在线设备。</div>';
+      var hintEmpty = document.getElementById("storeInstallHint");
+      if (hintEmpty) hintEmpty.textContent = "没有可用设备";
+      var confirmEmpty = document.getElementById("storeInstallConfirm");
+      if (confirmEmpty) confirmEmpty.disabled = true;
+      return;
+    }
+    installList.innerHTML = devices.map(function (d) {
+      var online = !!d.ok;
+      var reason = online ? "" : (d.error || "离线或读取失败");
+      var sub = online
+        ? ((d.manager || "在线") + (d.count !== undefined && d.count !== null ? " · " + d.count + " 个应用" : ""))
+        : ("不可用：" + reason);
+      return '<label class="store-check-item' + (online ? "" : " offline") + '">' +
+        '<input type="checkbox" data-store-install-device value="' + escHtml(d.device_id || "") + '"' + (online ? " checked" : " disabled") + '>' +
+        '<span class="dev-meta"><span class="dev-name">' + escHtml(d.device_name || d.device_id || "未知设备") + '</span>' +
+        '<span class="dev-sub">' + escHtml(sub) + '</span></span></label>';
+    }).join("");
+    updateInstallSelectionHint();
+    installPanel.scrollIntoView({behavior: "smooth", block: "nearest"});
+  }
+
+  function renderUninstallPanel(app) {
+    if (!uninstallPanel || !uninstallList || !app) return;
+    hideInstallPanel();
+    uninstallPanel.classList.remove("hidden");
+    if (uninstallResult) { uninstallResult.classList.add("hidden"); uninstallResult.textContent = ""; }
+    var installed = (app.installedOn || []).slice();
+    var hint = document.getElementById("storeUninstallHint");
+    var confirmBtn = document.getElementById("storeUninstallConfirm");
+    if (!installed.length) {
+      uninstallList.innerHTML = '<div class="muted">当前没有设备安装“' + escHtml(app.title) + '”。</div>';
+      if (hint) hint.textContent = "无可卸载设备";
+      if (confirmBtn) confirmBtn.disabled = true;
+      return;
+    }
+    uninstallList.innerHTML = installed.map(function (m, idx) {
+      return '<label class="store-check-item">' +
+        '<input type="checkbox" data-store-uninstall-device data-idx="' + idx + '" checked>' +
+        '<span class="dev-meta"><span class="dev-name">' + escHtml(m.device_name || m.device_id) + '</span>' +
+        '<span class="dev-sub">' + escHtml(m.pkg_name || app.name) + (m.version ? " · v" + m.version : "") + '</span></span></label>';
+    }).join("");
+    if (hint) hint.textContent = "已安装于 " + installed.length + " 台设备";
+    if (confirmBtn) confirmBtn.disabled = false;
+    uninstallPanel.scrollIntoView({behavior: "smooth", block: "nearest"});
+  }
+
+  async function confirmStoreInstall() {
+    if (!activeApp) return;
+    if (!installList) return;
+    var checked = Array.prototype.slice.call(installList.querySelectorAll("input[data-store-install-device]:checked")).map(function (el) {
+      return el.value;
+    }).filter(Boolean);
+    if (!checked.length) { notify("请至少勾选一台在线设备"); return; }
+    var btn = document.getElementById("storeInstallConfirm");
+    if (btn) { btn.disabled = true; btn.textContent = "安装中..."; }
+    if (installResult) {
+      installResult.classList.remove("hidden");
+      installResult.textContent = "正在按设备固件版本与架构解析 OpenWRT 软件源并下载安装包...\n请稍候，安装完成后会自动刷新设备应用列表。";
+    }
+    var app = activeApp;
+    var aliases = app.curated ? (CURATED_ALIASES[app.name] || [app.name]) : [app.name];
+    var names = [app.name];
+    aliases.forEach(function (n) { if (n && names.indexOf(n) === -1) names.push(n); });
+    try {
+      if (typeof window.api !== "function") throw new Error("管理端接口不可用");
+      var payload = await window.api("/api/packages/store-install", {
+        method: "POST",
+        body: JSON.stringify({
+          name: app.name,
+          aliases: names,
+          feed: app.feed || "",
+          feeds: app.feedsCsv || "",
+          device_ids: checked
+        })
+      });
+      var results = payload.results || [];
+      var deviceNames = {};
+      liveDevices.forEach(function (d) { deviceNames[d.device_id] = d.device_name || d.device_id; });
+      var lines = ["安装完成：成功 " + (payload.success || 0) + " 台，失败 " + (payload.failed || 0) + " 台"];
+      results.forEach(function (r) {
+        var label = r.name || deviceNames[r.device_id] || r.device_id || "设备";
+        if (r.ok) {
+          var res = r.result || {};
+          lines.push("[成功] " + label + "：" + (res.manager || "opkg/apk") + " 已安装 " + (res.package || res.filename || app.name));
+          if (res.output) lines.push(String(res.output).slice(0, 800));
+        } else {
+          lines.push("[失败] " + label + "：" + (r.error || "未知错误"));
+        }
+      });
+      if (installResult) installResult.textContent = lines.join("\n");
+      notify("安装完成：成功 " + (payload.success || 0) + " 台，失败 " + (payload.failed || 0) + " 台", (payload.failed || 0) === 0);
+      if (typeof window.loadPackages === "function") await window.loadPackages();
+    } catch (err) {
+      if (installResult) installResult.textContent = "安装失败：" + (err && err.message ? err.message : err);
+      notify("安装失败：" + (err && err.message ? err.message : err));
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "一键安装到所选设备"; }
+      updateInstallSelectionHint();
+    }
+  }
+
+  async function confirmStoreUninstall() {
+    if (!activeApp || !uninstallList) return;
+    var installed = activeApp.installedOn || [];
+    var picks = Array.prototype.slice.call(uninstallList.querySelectorAll("input[data-store-uninstall-device]:checked")).map(function (el) {
+      return installed[Number(el.getAttribute("data-idx"))];
+    }).filter(function (m) { return m && m.device_id && m.pkg_name; });
+    if (!picks.length) { notify("请至少勾选一台设备"); return; }
+    var btn = document.getElementById("storeUninstallConfirm");
+    if (btn) { btn.disabled = true; btn.textContent = "卸载中..."; }
+    if (uninstallResult) {
+      uninstallResult.classList.remove("hidden");
+      uninstallResult.textContent = "正在卸载 " + activeApp.title + " ...";
+    }
+    var lines = [];
+    var okCount = 0, failCount = 0;
+    for (var i = 0; i < picks.length; i++) {
+      var m = picks[i];
+      var label = m.device_name || m.device_id;
+      try {
+        if (typeof window.api !== "function") throw new Error("管理端接口不可用");
+        await window.api("/api/packages/uninstall", {
+          method: "POST",
+          body: JSON.stringify({device_id: m.device_id, name: m.pkg_name})
+        });
+        okCount++;
+        lines.push("[成功] " + label + "：已卸载 " + m.pkg_name);
+      } catch (err) {
+        failCount++;
+        lines.push("[失败] " + label + "：" + (err && err.message ? err.message : err));
+      }
+    }
+    if (uninstallResult) uninstallResult.textContent = ["卸载完成：成功 " + okCount + " 台，失败 " + failCount + " 台"].concat(lines).join("\n");
+    notify("卸载完成：成功 " + okCount + " 台，失败 " + failCount + " 台", failCount === 0);
+    try {
+      if (typeof window.loadPackages === "function") await window.loadPackages();
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "确认卸载所选设备"; }
+    }
+  }
+
   function renderDrawer(app) {
     document.getElementById("storeDetailIcon").src = app.icon;
     document.getElementById("storeDetailIcon").alt = app.title;
@@ -532,19 +713,20 @@
 
     var actionBtn = document.getElementById("storeDetailAction");
     if (actionBtn) {
-      if (app.installedOn && app.installedOn.length) {
-        actionBtn.setAttribute("data-action", "refresh");
-        actionBtn.textContent = "刷新设备状态";
-      } else {
-        actionBtn.setAttribute("data-action", "upload");
-        actionBtn.textContent = "上传安装包安装";
-      }
+      actionBtn.setAttribute("data-action", "install");
+      actionBtn.textContent = "安装";
+      actionBtn.disabled = false;
+    }
+    var cancelBtn = document.getElementById("storeDetailCancel");
+    if (cancelBtn) {
+      cancelBtn.textContent = "卸载";
     }
   }
 
   function openDrawer(app) {
     if (!app) return;
     activeApp = app;
+    resetDevicePanels();
     renderDrawer(app);
     if (drawer) drawer.classList.add("open");
     if (backdrop) backdrop.classList.add("open");
@@ -559,7 +741,7 @@
     if (!app) return;
     if (action === "install" || action === "update") {
       openDrawer(app);
-      notify("请通过「上传安装包安装」下发对应架构的 ipk / apk 安装包");
+      renderInstallPanel(app);
     } else if (action === "open") {
       openDrawer(app);
     } else {
@@ -656,15 +838,26 @@
   var detailAction = document.getElementById("storeDetailAction");
   if (detailAction) {
     detailAction.addEventListener("click", function () {
-      var act = detailAction.getAttribute("data-action");
-      if (act === "upload") openUploadPanel();
-      else if (act === "refresh") {
-        if (typeof window.loadPackages === "function") window.loadPackages().catch(function (err) { notify("刷新失败：" + err.message); });
-      }
+      if (!activeApp) return;
+      renderInstallPanel(activeApp);
     });
   }
   var detailCancel = document.getElementById("storeDetailCancel");
-  if (detailCancel) detailCancel.addEventListener("click", closeDrawer);
+  if (detailCancel) {
+    detailCancel.addEventListener("click", function () {
+      if (!activeApp) return;
+      renderUninstallPanel(activeApp);
+    });
+  }
+  if (installList) installList.addEventListener("change", updateInstallSelectionHint);
+  var installConfirm = document.getElementById("storeInstallConfirm");
+  if (installConfirm) installConfirm.addEventListener("click", confirmStoreInstall);
+  var installCancel = document.getElementById("storeInstallCancel");
+  if (installCancel) installCancel.addEventListener("click", hideInstallPanel);
+  var uninstallConfirm = document.getElementById("storeUninstallConfirm");
+  if (uninstallConfirm) uninstallConfirm.addEventListener("click", confirmStoreUninstall);
+  var uninstallCancel = document.getElementById("storeUninstallCancel");
+  if (uninstallCancel) uninstallCancel.addEventListener("click", hideUninstallPanel);
   var drawerClose = document.getElementById("storeDrawerClose");
   if (drawerClose) drawerClose.addEventListener("click", closeDrawer);
   if (backdrop) backdrop.addEventListener("click", closeDrawer);

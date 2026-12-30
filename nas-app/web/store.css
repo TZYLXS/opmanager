@@ -256,6 +256,22 @@ body.store-tab .content{max-width:1540px}
 .store-view .kv-list dd{margin:0;color:#d4e2f0;min-width:0;word-break:break-word}
 .store-view .drawer-actions{display:flex;gap:8px;margin-top:2px}
 .store-view .drawer-actions .btn{flex:1 1 0;height:38px}
+.store-view .drawer-actions .btn[disabled]{opacity:.45;cursor:not-allowed}
+.store-view .store-device-panel{margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:10px;background:rgba(8,17,28,.55);display:flex;flex-direction:column;gap:8px}
+.store-view .store-device-panel.hidden{display:none}
+.store-view .store-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#dcecff;font-weight:600}
+.store-view .store-panel-head .muted{font-weight:400;font-size:11px}
+.store-view .store-check-list{display:flex;flex-direction:column;gap:6px;max-height:210px;overflow:auto}
+.store-view .store-check-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:rgba(9,18,29,.45);font-size:12px;cursor:pointer}
+.store-view .store-check-item.offline{opacity:.55;cursor:not-allowed}
+.store-view .store-check-item input{margin:0;accent-color:#2b82ff}
+.store-view .store-check-item .dev-meta{min-width:0;display:flex;flex-direction:column;gap:2px}
+.store-view .store-check-item .dev-name{color:#dcecff;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.store-view .store-check-item .dev-sub{font-size:10.5px;color:var(--muted-2);font-family:ui-monospace,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.store-view .store-panel-actions{display:flex;gap:8px}
+.store-view .store-panel-actions .btn{flex:1 1 0;height:34px;font-size:12px}
+.store-view .store-panel-actions .btn[disabled]{opacity:.45;cursor:not-allowed}
+.store-view .store-device-panel .code-block{margin:0;max-height:180px;overflow:auto;font-size:11px;line-height:1.55;white-space:pre-wrap;word-break:break-all}
 .store-view .drawer-note{font-size:11px;color:var(--muted-2);line-height:1.6}
 .store-view .toast{
   position:fixed;left:50%;bottom:28px;transform:translate(-50%,12px);z-index:70;

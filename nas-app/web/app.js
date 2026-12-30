@@ -135,6 +135,18 @@ function lockApp(message = "登录已过期，请重新登录") {
   setAuthFormMode(true, message);
 }
 
+async function loadBrandVersion() {
+  const el = $("brandVersion");
+  if (!el) return;
+  try {
+    const resp = await fetch("/api/health", { credentials: "same-origin", cache: "no-store" });
+    if (!resp.ok) return;
+    const payload = await resp.json();
+    const version = String((payload && payload.version) || "").trim().replace(/^v/i, "");
+    if (version) el.textContent = `v${version}`;
+  } catch { /* 版本号读取失败不影响界面 */ }
+}
+
 async function refreshAuthStatus() {
   const status = await api("/api/auth/status");
   if (status.corrupt) {
@@ -602,6 +614,12 @@ function renderEmpty(message) {
   $("clientsBody").innerHTML = `<tr><td colspan="${cols}" class="empty">${msg}</td></tr>`;
   $("clientsCount").textContent = "";
   $("wifiView").innerHTML = `<div class="empty">${msg}</div>`;
+  const meshView = $("meshView");
+  if (meshView) meshView.innerHTML = `<div class="empty">${msg}</div>`;
+  const meshSummary = $("meshSummary");
+  if (meshSummary) meshSummary.innerHTML = "";
+  const meshStandard = $("meshStandard");
+  if (meshStandard) meshStandard.textContent = "";
   if (isAllMode()) {
     $("aggregatePanel").classList.add("hidden");
     $("detailOverview").classList.add("hidden");
@@ -681,6 +699,12 @@ function renderAllModePlaceholders() {
   $("portsCount").textContent = "";
   $("portsBody").innerHTML = `<tr><td colspan="9" class="empty">${msg}</td></tr>`;
   $("wifiView").innerHTML = `<div class="empty">${msg}</div>`;
+  const meshView = $("meshView");
+  if (meshView) meshView.innerHTML = `<div class="empty">${msg}</div>`;
+  const meshSummary = $("meshSummary");
+  if (meshSummary) meshSummary.innerHTML = "";
+  const meshStandard = $("meshStandard");
+  if (meshStandard) meshStandard.textContent = "";
 }
 
 const WIFI_CHANNELS = {
@@ -1124,6 +1148,59 @@ function renderWifi() {
     </div>`).join("");
 }
 
+function renderMesh() {
+  const standardEl = $("meshStandard");
+  const summaryEl = $("meshSummary");
+  const viewEl = $("meshView");
+  const hintEl = $("meshHint");
+  if (!standardEl || !summaryEl || !viewEl) return;
+  if (isAllMode()) {
+    standardEl.textContent = "";
+    summaryEl.innerHTML = "";
+    viewEl.innerHTML = `<div class="empty">总览模式下请先在顶部下拉菜单选择一台路由器</div>`;
+    return;
+  }
+  const d = data();
+  const mesh = d ? (d.mesh || {}) : {};
+  standardEl.textContent = mesh.standard || "Q-Mesh / Mesh 拓扑";
+  const controller = mesh.controller && typeof mesh.controller === "object" ? mesh.controller : null;
+  const agents = Array.isArray(mesh.agents) ? mesh.agents : [];
+  const nodes = [];
+  if (controller) nodes.push({ ...controller, role: "Controller 主节点" });
+  agents.forEach((a) => { if (a && typeof a === "object") nodes.push({ ...a, role: "Q-Mesh 子节点 / Agent" }); });
+  const onlineAgents = agents.filter((a) => String((a && a.status) || "online").toLowerCase() === "online").length;
+  const supported = !!mesh.supported || agents.length > 0;
+  summaryEl.innerHTML = [
+    `<span class="chip">Q-Mesh <b>${supported ? "已检测" : "未检测到子节点"}</b></span>`,
+    `<span class="chip">拓扑节点 <b>${nodes.length || 0}</b></span>`,
+    `<span class="chip">在线子节点 <b>${onlineAgents}</b></span>`,
+    controller ? `<span class="chip">本机角色 <b>${agents.length ? "Controller 主节点" : "单机占位"}</b></span>` : "",
+  ].filter(Boolean).join("");
+  if (!nodes.length) {
+    viewEl.innerHTML = `<div class="empty">暂无 Q-Mesh 节点数据</div>`;
+  } else {
+    viewEl.innerHTML = nodes.map((n) => `
+      <div class="node-card">
+        <div class="node-role"><span>${escapeHtml(n.role || "-")}</span></div>
+        <div class="node-name"><span>${escapeHtml(n.name || n.model || n.id || "未命名节点")}</span></div>
+        <div class="node-meta">
+          <span>型号：${escapeHtml(n.model || "-")}</span>
+          <span>IP：${escapeHtml(n.ip || "-")}</span>
+          <span>状态：${escapeHtml(n.status || "-")}</span>
+          <span>回程：${escapeHtml(n.backhaul || "-")}</span>
+          ${n.rssi_dbm !== null && n.rssi_dbm !== undefined ? `<span class="${signalClass(n.rssi_dbm)}">回传信号：${escapeHtml(n.rssi_dbm)} dBm</span>` : ""}
+          <span>下挂终端：${escapeHtml(n.clients ?? "-")}</span>
+          ${n.uptime_sec ? `<span>运行：${fmtUptime(n.uptime_sec)}</span>` : ""}
+        </div>
+      </div>`).join("");
+  }
+  if (hintEl) {
+    hintEl.textContent = supported
+      ? "Q-Mesh 节点信息来自路由器插件采集，切换顶部设备可查看其他路由器的组网状态。"
+      : "当前设备插件只返回单机 Mesh 占位数据（未检测到 Q-Mesh 子节点）；Q-Mesh 拓扑需要固件启用 Q-Mesh/兼容 Mesh 并升级插件采集。";
+  }
+}
+
 const WAN_MODE_LABELS = {
   pppoe: "PPPoE 拨号",
   dhcp: "DHCP 动态获取",
@@ -1473,6 +1550,7 @@ function renderAll() {
   renderPorts();
   renderClients();
   renderWifi();
+  renderMesh();
   if (state.tab === "network" && state.network && state.network.deviceId === state.deviceId) {
     renderNetworkSummary(state.network);
   }
@@ -1560,6 +1638,9 @@ function switchTab(tab) {
   }
   if (tab === "wifi") {
     updateWifiBatchVisibility();
+  }
+  if (tab === "mesh") {
+    renderMesh();
   }
   if (tab === "apps") {
     loadPackages().catch((e) => showAlert(e.message));
@@ -2557,6 +2638,7 @@ function startAutoRefresh() {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  loadBrandVersion();
   $("authForm")?.addEventListener("submit", handleAuthSubmit);
   $("logoutBtn")?.addEventListener("click", () => logoutAdmin());
   $("changePasswordBtn")?.addEventListener("click", () => {

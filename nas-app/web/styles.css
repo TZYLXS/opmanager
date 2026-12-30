@@ -45,6 +45,16 @@ code { background: #0b0f14; padding: 1px 6px; border-radius: 5px; color: #9ad; w
 }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
 .sub { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.brand-version { display: inline-block; margin-left: 4px; padding: 1px 6px; border: 1px solid rgba(90, 162, 255, .35); border-radius: 999px; background: rgba(43, 130, 255, .12); color: #8fc3ff; font-size: 10.5px; font-family: ui-monospace, Consolas, monospace; line-height: 1.45; vertical-align: 1px; }
+.mesh-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.mesh-summary .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 12px; }
+.mesh-summary .chip b { color: #dcecff; font-weight: 600; }
+.mesh-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.mesh-grid .node-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0; }
+.mesh-grid .node-role { font-size: 12px; color: var(--info); margin-bottom: 6px; }
+.mesh-grid .node-name { font-weight: 700; margin-bottom: 8px; overflow-wrap: anywhere; }
+.mesh-grid .node-meta { color: var(--muted); font-size: 12px; display: grid; gap: 3px; }
+.mesh-grid .node-meta span { overflow-wrap: anywhere; }
 .top-actions {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   justify-content: flex-end; min-width: 0; flex: 1 1 auto;
